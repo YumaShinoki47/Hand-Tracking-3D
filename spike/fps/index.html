@@ -44,6 +44,14 @@ D405 の受け入れ試験用。<b>ブラウザを最小化したりタブを切
 
 <div id="out"></div>
 
+<h2>カメラの設定（露出を固定できるか）</h2>
+<p><small>準備のあとに押す。計測や負荷モードの最中は押さない。「手動露出を試す」は、自動露出のまま 5 秒測ったあと、
+露光時間を 5 段階（10〜33 ms）に変えて 4 秒ずつ fps と明るさを測り、自動に戻す。手を映しておくと、
+MediaPipe が手を取れた割合も出る。<b>本番と同じ照明で行うこと。</b></small></p>
+<p><button id="caps" disabled>カメラの設定を調べる</button>
+   <button id="manexp" disabled>手動露出を試す（約 35 秒）</button></p>
+<div id="capsOut"></div>
+
 <script type="module">
 const S = document.getElementById('status');
 const out = document.getElementById('out');
@@ -90,6 +98,7 @@ document.getElementById('prep').onclick = async () => {
                 + `要求fps ${settings.frameRate}）。手を映してから②を押してください。`;
     document.getElementById('run').disabled = false;
     document.getElementById('load').disabled = false;
+    document.getElementById('caps').disabled = false;
   } catch (e) {
     S.innerHTML = `<span class="ng">準備に失敗: ${e.name} — ${e.message}</span>`;
     document.getElementById('prep').disabled = false;
@@ -456,6 +465,109 @@ document.getElementById('load').onclick = async () => {
 };
 
 document.getElementById('csv').onclick = saveCsv;
+
+// ------------------------------------------------ カメラの設定（2026-12-22 追加）
+// 自動露出は暗いと露光時間を延ばし、fps を落とす（18.4 fps に落ちた回があった）。Chrome から
+// 露出を固定できるかを確かめる。Windows の UVC カメラは露出の制御を公開していないことが多い。
+const CAP_KEYS = ['exposureMode', 'exposureTime', 'exposureCompensation', 'brightness', 'contrast',
+                  'whiteBalanceMode', 'colorTemperature', 'focusMode', 'frameRate', 'width', 'height', 'resizeMode'];
+const capsOut = document.getElementById('capsOut');
+const fmtCap = c => c == null ? '—' : Array.isArray(c) ? c.join(' / ')
+  : typeof c === 'object' ? `${c.min}〜${c.max}${c.step ? `（刻み ${c.step}）` : ''}` : String(c);
+const track = () => stream.getVideoTracks()[0];
+
+function capsTable(title, caps, st) {
+  const keys = [...CAP_KEYS, ...Object.keys(caps).filter(k => !CAP_KEYS.includes(k) && k !== 'deviceId' && k !== 'groupId')];
+  const rows = keys.map(k => [k, fmtCap(caps[k]), st[k] === undefined ? '—' : String(st[k])]);
+  capsOut.insertAdjacentHTML('beforeend', `<h2>${title}</h2><table><tr><th>項目</th><td><b>取りうる値</b></td><td><b>現在値</b></td></tr>`
+    + rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('') + '</table>');
+  log.push('--- ' + title + ' ---');
+  rows.forEach(r => log.push(`${r[0]}: 取りうる値 ${r[1]} / 現在値 ${r[2]}`));
+}
+
+document.getElementById('caps').onclick = () => {
+  capsOut.innerHTML = '';
+  log.length = 0;
+  log.push('=== カメラの設定 ===', 'UA: ' + navigator.userAgent, 'カメラ: ' + track().label);
+  const caps = track().getCapabilities ? track().getCapabilities() : {};
+  capsTable(`カメラの設定（${track().label}）`, caps, track().getSettings());
+  const manual = Array.isArray(caps.exposureMode) && caps.exposureMode.includes('manual');
+  const v = manual && caps.exposureTime
+    ? '<span class="ok">手動露出（exposureMode: manual）と露光時間（exposureTime）を設定できる。「手動露出を試す」で実際に効くか確かめる。</span>'
+    : manual ? '<span class="ng">手動露出には切り替えられるが、露光時間（exposureTime）を設定できない。</span>'
+             : '<span class="ng">露出を Chrome から制御できない（exposureMode に manual が無い）。照明の固定と fps の関門で防ぐ。</span>';
+  capsOut.insertAdjacentHTML('beforeend', '<p>' + v + '</p>');
+  log.push(v.replace(/<[^>]+>/g, ''));
+  document.getElementById('manexp').disabled = !(manual && caps.exposureTime);
+  document.getElementById('copy').disabled = false;
+};
+
+// rVFC で sec 秒のあいだ mediaTime を集め、fps と映像の明るさを返す
+function measureCam(sec) {
+  return new Promise(resolve => {
+    const mt = [], t0 = performance.now();
+    let det = 0, tried = 0;
+    const cb = (now, md) => {
+      mt.push(md.mediaTime * 1000);
+      if (hl && tried < 120 && mt.length % 2 === 0) {     // 負荷を抑えて 1 枚おきに
+        tried++;
+        // 計測本体と同じく、単調増加のタイムスタンプを共有する（lastTs）
+        let ts = Math.round(performance.now()); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
+        try { if (hl.detectForVideo(video, ts).landmarks.length) det++; } catch (e) { /* 数えない */ }
+      }
+      if (performance.now() - t0 < sec * 1000) video.requestVideoFrameCallback(cb);
+      else {
+        const c = document.createElement('canvas'); c.width = 64; c.height = 48;
+        const g = c.getContext('2d'); g.drawImage(video, 0, 0, 64, 48);
+        const d = g.getImageData(0, 0, 64, 48).data; let y = 0;
+        for (let i = 0; i < d.length; i += 4) y += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const fps = mt.length > 1 ? (mt.length - 1) / ((mt[mt.length - 1] - mt[0]) / 1000) : 0;
+        resolve({ fps, luma: y / (d.length / 4), n: mt.length, hand: tried ? det / tried : null });
+      }
+    };
+    video.requestVideoFrameCallback(cb);
+  });
+}
+
+document.getElementById('manexp').onclick = async () => {
+  const btns = ['manexp', 'caps', 'run', 'load'].map(id => document.getElementById(id));
+  btns.forEach(b => b.disabled = true);
+  const caps = track().getCapabilities();
+  const rows = [];
+  try {
+    S.textContent = '自動露出のまま測っています（5 秒）…';
+    const st0 = track().getSettings();
+    const a = await measureCam(5);
+    const pct = x => x === null ? '—' : `${(x * 100).toFixed(0)} %`;
+    rows.push(['自動露出', `${f2(a.fps)} fps`, f1(a.luma), pct(a.hand), `${st0.exposureMode} / ${st0.exposureTime ?? '—'}`]);
+    // exposureTime の単位は 100 µs（Media Capture Image の定義）。30 fps を保つには 1/30 秒 = 333 以下。
+    // 2026-12-22：自動露出は暗いと 6 fps まで落ちた（報告値は 156.25 のままだった）。手動なら 156.25 で 29.9 fps
+    const steps = [100, 156.25, 230, 300, 330]
+      .map(v => Math.max(caps.exposureTime.min, Math.min(caps.exposureTime.max, v)));
+    for (const want of steps) {
+      S.textContent = `手動露出 exposureTime ${want}（${(want / 10).toFixed(1)} ms）で測っています（4 秒）…`;
+      await track().applyConstraints({ advanced: [{ exposureMode: 'manual', exposureTime: want }] });
+      await new Promise(r => setTimeout(r, 800));
+      const st1 = track().getSettings();
+      const b = await measureCam(4);
+      rows.push([`手動 ${(want / 10).toFixed(1)} ms`, `${f2(b.fps)} fps`, f1(b.luma), pct(b.hand),
+                 `${st1.exposureMode} / ${st1.exposureTime ?? '—'}`]);
+    }
+  } catch (e) {
+    rows.push(['失敗', `${e.name}: ${e.message}`, '', '', '']);
+  } finally {
+    try { await track().applyConstraints({ advanced: [{ exposureMode: 'continuous' }] }); } catch (e) { /* 戻せなくても続ける */ }
+    rows.push(['自動に戻した後', '', '', '', `${track().getSettings().exposureMode ?? '—'}`]);
+  }
+  capsOut.insertAdjacentHTML('beforeend', '<h2>手動露出の試験</h2><table><tr><th>状態</th><td><b>fps</b></td><td><b>明るさ（0〜255）</b></td><td><b>手を取れた割合</b></td><td><b>設定（exposureMode / exposureTime）</b></td></tr>'
+    + rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join('') + '</table>');
+  log.push('--- 手動露出の試験 ---');
+  rows.forEach(r => log.push(r.join(' / ')));
+  S.textContent = '手動露出の試験が終わりました。「結果をコピー」で貼り付けてください。';
+  btns.forEach(b => b.disabled = false);
+  document.getElementById('copy').disabled = false;
+  document.getElementById('copy').textContent = '結果をコピー';
+};
 
 document.getElementById('copy').onclick = () => {
   navigator.clipboard.writeText(log.join('\n'));

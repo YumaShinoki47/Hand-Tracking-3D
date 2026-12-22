@@ -68,4 +68,4 @@ pip install -r requirements.txt
 ## 既知の注意点
 
 - `environments/env-3` に実験プロトコル（グリッド移動の順序判定、`PhaseFailed`）があるとされるが**未確認**。env-4 には無い
-- `backend/.env`（Gemini の API キーを含む）は、コミット e6712d9 から 655ffa6 の直前まで履歴に残っている。削除はしたが、履歴からは消えていない
+- `backend/.env`（Gemini の API キーを含む）は、コミット e6712d9 から 655ffa6 の直前まで履歴に残っている。削除はしたが、履歴からは消えていない。キーは 2026-12-22 に無効化済み
