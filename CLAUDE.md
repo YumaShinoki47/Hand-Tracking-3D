@@ -4,7 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This repository is a research project for hand-tracking-based interaction. It contains multiple independent **environment variants** (`env-1` through `env-4`) representing iterative prototypes, plus a `frontend/` (React + Vite) and a `backend/` (FastAPI) that are scaffolded but currently thin.
+This repository is a research project for hand-tracking-based interaction. It contains multiple independent **environment variants** (`env-1` through `env-4`) representing iterative prototypes, plus a frontend (React + Vite) and a backend (FastAPI) that are scaffolded but currently thin.
+
+```
+environments/env-1 .. env-4   # static prototypes (active work: env-4)
+webapp/frontend/              # React + Vite
+webapp/backend/               # FastAPI
+```
 
 All `env-*` environments are **static HTML/CSS/JS** — no build step. They require a local HTTP server to work (ES Modules cannot load from `file://`).
 
@@ -13,7 +19,7 @@ All `env-*` environments are **static HTML/CSS/JS** — no build step. They requ
 Each environment is standalone. Start any one with:
 
 ```bash
-cd env-4          # or env-1, env-2, env-3
+cd environments/env-4   # or env-1, env-2, env-3
 python -m http.server 8080
 # Open http://localhost:8080
 ```
@@ -23,19 +29,19 @@ There is no build, lint, or test command for the `env-*` environments.
 ## Running the Frontend (React / Vite)
 
 ```bash
-cd frontend
+cd webapp/frontend
 npm install
 npm run dev       # starts at http://localhost:3000
 npm run build
 npm run preview
 ```
 
-`VITE_API_URL` in `frontend/.env.local` points to the backend (`http://localhost:8000`).
+`VITE_API_URL` in `webapp/frontend/.env.local` points to the backend (`http://localhost:8000`).
 
 ## Running the Backend (FastAPI)
 
 ```bash
-cd backend
+cd webapp/backend
 .\venv\Scripts\activate      # Windows PowerShell
 pip install -r requirements.txt
 uvicorn main:app --reload    # starts at http://localhost:8000
@@ -102,7 +108,7 @@ Active only when grid is **3×3** and experiment mode is ON.
 
 ### Frontend (React)
 
-`frontend/` is a React + Three.js + `@react-three/fiber` scaffold built with Vite. The `HAND_CONNECTIONS` and `JOINT_COLORS` constants in `frontend/constants.ts` define the 21-landmark hand skeleton used for rendering.
+`webapp/frontend/` is a React + Three.js + `@react-three/fiber` scaffold built with Vite. The `HAND_CONNECTIONS` and `JOINT_COLORS` constants in `webapp/frontend/constants.ts` define the 21-landmark hand skeleton used for rendering.
 
 ## Known Issues / Caveats
 

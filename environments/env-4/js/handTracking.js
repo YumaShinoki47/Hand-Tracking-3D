@@ -14,7 +14,7 @@ export class HandTracker {
         this.isWebcamRunning = false;
 
         // スムージング用（1.0 = スムージングなし）
-        this.smoothingFactor = 1.0
+        this.smoothingFactor = 0.8
         ;
         this.prevLandmarks = new Map();
     }

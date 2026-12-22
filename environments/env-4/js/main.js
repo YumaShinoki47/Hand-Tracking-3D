@@ -35,8 +35,8 @@ const PIPETTE_IMAGE = 'image/pipette.png';
 const PIPETTE_TIP_REL_X = 0.05;
 const PIPETTE_TIP_REL_Y = 0.5;
 /** 口の当たり半径 = min(幅,高さ) × 比率（ピクセル下限あり） */
-const PIPETTE_TIP_RADIUS_RATIO = 0.12;
-const PIPETTE_TIP_RADIUS_MIN_PX = 100;
+const PIPETTE_TIP_RADIUS_RATIO = 0.07;
+const PIPETTE_TIP_RADIUS_MIN_PX = 60;
 
 /** ピペット液ゲージ 0〜100 を満タンまで上げる秒数 / 満タンから空にする秒数 */
 const PIPETTE_LIQUID_FILL_SEC = 3;
@@ -275,6 +275,14 @@ class HandGridController {
         this._thumbBendCosSmooth = null;
         /** ピペット現在の回転角（deg）。hold 中に更新、drop でリセット */
         this._pipetteRotationDeg = 0;
+        /** 実験開始時刻（performance.now()）*/
+        this._experimentStartTime = null;
+        /** スコア表示済みフラグ（全手順完了時に1回だけ表示） */
+        this._scoreShown = false;
+        /** @type {MediaRecorder|null} */
+        this._mediaRecorder = null;
+        /** @type {Blob[]} */
+        this._recordedChunks = [];
         
         // 初期化
         this.init();
@@ -330,6 +338,82 @@ class HandGridController {
             el.classList.toggle('step-active', i + 1 === activeStep);
             el.classList.toggle('step-done', i + 1 < activeStep || allDone);
         });
+
+        if (allDone && !this._scoreShown) {
+            this._scoreShown = true;
+            this.showScoreResult();
+        }
+    }
+
+    async startRecording() {
+        try {
+            const stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { frameRate: 30 },
+                audio: false,
+                preferCurrentTab: true
+            });
+            const mimeType = ['video/webm;codecs=vp9', 'video/webm', 'video/mp4']
+                .find(t => MediaRecorder.isTypeSupported(t)) || '';
+            this._recordedChunks = [];
+            this._mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
+            this._mediaRecorder.ondataavailable = (e) => {
+                if (e.data.size > 0) this._recordedChunks.push(e.data);
+            };
+            // ユーザーが共有を手動停止した場合もクリーンアップ
+            stream.getVideoTracks()[0].addEventListener('ended', () => {
+                this._mediaRecorder = null;
+            });
+            this._mediaRecorder.start();
+        } catch (err) {
+            // キャンセルや非対応は無視（録画なしで実験続行）
+            console.warn('Recording unavailable:', err);
+        }
+    }
+
+    stopRecordingAndShowDownload() {
+        if (!this._mediaRecorder || this._mediaRecorder.state === 'inactive') return;
+        this._mediaRecorder.onstop = () => {
+            const blob = new Blob(this._recordedChunks, { type: this._mediaRecorder.mimeType || 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const link = document.getElementById('score-download-link');
+            if (link) {
+                link.href = url;
+                const ext = (this._mediaRecorder.mimeType || '').includes('mp4') ? 'mp4' : 'webm';
+                link.download = `experiment_${Date.now()}.${ext}`;
+                link.closest('.score-download-wrap').classList.remove('hidden');
+            }
+            this._mediaRecorder.stream.getTracks().forEach(t => t.stop());
+            this._mediaRecorder = null;
+        };
+        this._mediaRecorder.stop();
+    }
+
+    showScoreResult() {
+        const TARGET_SEC = 60;
+        const elapsedSec = this._experimentStartTime != null
+            ? (performance.now() - this._experimentStartTime) / 1000
+            : 0;
+        const cleanScore = Math.round(50 * Math.max(0, 1 - this.contaminationScore / CONTAMINATION_MAX));
+        const speedScore = Math.round(50 * Math.min(1, TARGET_SEC / Math.max(1, elapsedSec)));
+        const total = cleanScore + speedScore;
+
+        const min = Math.floor(elapsedSec / 60);
+        const sec = Math.floor(elapsedSec % 60);
+        const timeStr = min > 0 ? `${min}分${sec}秒` : `${sec}秒`;
+
+        this.stopRecordingAndShowDownload();
+
+        const overlay = document.getElementById('score-overlay');
+        if (!overlay) return;
+        // ダウンロードリンクを初期化（録画なし or 前回分をリセット）
+        const wrap = overlay.querySelector('.score-download-wrap');
+        if (wrap) wrap.classList.add('hidden');
+        overlay.querySelector('#score-total').textContent = total;
+        overlay.querySelector('#score-clean').textContent = cleanScore;
+        overlay.querySelector('#score-speed').textContent = speedScore;
+        overlay.querySelector('#score-time').textContent = timeStr;
+        overlay.querySelector('#score-contami').textContent = Math.round(this.contaminationScore);
+        overlay.classList.remove('hidden');
     }
 
     updateContaminationDisplay() {
@@ -765,6 +849,8 @@ class HandGridController {
             // イベントリスナー
             this.startBtn.addEventListener('click', () => this.start());
             if (this.backToStartBtn) this.backToStartBtn.addEventListener('click', () => this.backToStart());
+            const scoreBackBtn = document.getElementById('score-back-btn');
+            if (scoreBackBtn) scoreBackBtn.addEventListener('click', () => this.backToStart());
             window.addEventListener('resize', () => this.onResize());
 
             // ランドマーク表示トグル
@@ -831,7 +917,10 @@ class HandGridController {
             this.handCanvas.width = window.innerWidth;
             this.handCanvas.height = window.innerHeight;
             
+            this._experimentStartTime = performance.now();
+            this._scoreShown = false;
             this.updateContaminationDisplay();
+            this.startRecording(); // ユーザージェスチャー（スタートボタン）の直後に呼ぶ
             this.animate();
         } catch (error) {
             console.error('Failed to start:', error);
@@ -842,13 +931,26 @@ class HandGridController {
     backToStart() {
         this.isRunning = false;
         if (this.handTracker) this.handTracker.stopWebcam();
+        // 録画中なら停止
+        if (this._mediaRecorder && this._mediaRecorder.state !== 'inactive') {
+            this._mediaRecorder.stream.getTracks().forEach(t => t.stop());
+            this._mediaRecorder = null;
+        }
+        this._recordedChunks = [];
+        // 掴み中オブジェクトを全て破棄（drag layer に残ったまま表示されるのを防ぐ）
+        this.heldObjects = {};
+        if (this.objectDragLayer) this.objectDragLayer.innerHTML = '';
+        this.pipetteEl = null;
+        this._experimentStartTime = null;
+        this._scoreShown = false;
+        const scoreOverlay = document.getElementById('score-overlay');
+        if (scoreOverlay) scoreOverlay.classList.add('hidden');
         this.contaminationScore = 0;
         this.pipetteLiquid = 0;
         this._pipetteLiquidLastTs = null;
         this._thumbExtentSmooth = null;
         this._thumbBendCosSmooth = null;
         this.updateContaminationDisplay();
-        if (this.pipetteEl) this.updatePipetteLiquidGauge();
         this.startContainer.classList.remove('hidden');
         if (this.backToStartBtn) this.backToStartBtn.classList.add('hidden');
         document.body.classList.add('before-start');

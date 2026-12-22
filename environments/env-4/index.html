@@ -98,6 +98,39 @@
         
     </div>
     
+    <!-- スコア結果オーバーレイ -->
+    <div id="score-overlay" class="score-overlay hidden">
+        <div class="score-card">
+            <p class="score-card-title">RESULT</p>
+            <p class="score-total-label">TOTAL SCORE</p>
+            <p class="score-total-value"><span id="score-total">0</span><span class="score-total-max">/100</span></p>
+            <div class="score-breakdown">
+                <div class="score-item">
+                    <span class="score-item-label">清潔スコア</span>
+                    <span class="score-item-value"><span id="score-clean">0</span><span class="score-item-max">/50</span></span>
+                </div>
+                <div class="score-item">
+                    <span class="score-item-label">スピードスコア</span>
+                    <span class="score-item-value"><span id="score-speed">0</span><span class="score-item-max">/50</span></span>
+                </div>
+            </div>
+            <div class="score-stats">
+                <div class="score-stat">
+                    <span class="score-stat-label">所要時間</span>
+                    <span class="score-stat-value" id="score-time">0秒</span>
+                </div>
+                <div class="score-stat">
+                    <span class="score-stat-label">コンタミ</span>
+                    <span class="score-stat-value" id="score-contami">0</span>
+                </div>
+            </div>
+            <div class="score-download-wrap hidden">
+                <a id="score-download-link" class="score-download-btn">動画をダウンロード</a>
+            </div>
+            <button id="score-back-btn" class="score-back-btn" type="button">スタートへ戻る</button>
+        </div>
+    </div>
+
     <!-- ローディング画面 -->
     <div id="loading-screen" class="loading-screen">
         <div class="loading-content">
