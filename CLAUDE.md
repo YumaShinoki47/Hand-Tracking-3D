@@ -1,116 +1,71 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+修士論文「Webベース無菌操作訓練シミュレータのための単眼カメラによる手指絶対深度推定」の実装リポジトリ。
 
-## Project Overview
+**このファイルを最新に保つこと。** 仕様・構成・既知の問題を変えたら、同じコミットで CLAUDE.md を直す。直せないなら、その記述を消す。古い CLAUDE.md は、無い CLAUDE.md より害がある（2026-12-18 に 4 箇所の誤記が見つかり、それを信じた判断ミスが起きた）。
 
-This repository is a research project for hand-tracking-based interaction. It contains multiple independent **environment variants** (`env-1` through `env-4`) representing iterative prototypes, plus a frontend (React + Vite) and a backend (FastAPI) that are scaffolded but currently thin.
+## ディレクトリ
 
-```
-environments/env-1 .. env-4   # static prototypes (active work: env-4)
-webapp/frontend/              # React + Vite
-webapp/backend/               # FastAPI
-```
+| パス | 状態 | 内容 |
+|---|---|---|
+| `spec/` | **現役** | 共通仕様。`HandFrame` 形式の定義、スキーマ、テストベクタ |
+| `simulator/` | **現役** | ブラウザ側（JavaScript）。3D シミュレータ本体 |
+| `pipeline/` | **現役** | Python 側。収録・同期・データセット構築・学習・評価 |
+| `spike/` | 検証用 | 実装前の実現可能性の確認（ブラウザの fps と時刻、ONNX）。`spike/README.md` |
+| `thesis/` | 原稿用 | 原稿の図 |
+| `data/` | **git 管理外** | 較正値・収録データ。1 名 10 分で約 7.4 GB。`.gitignore` で除外 |
+| `environments/env-4/` | **凍結** | 2D の参照実装。論文の既存実装にあたる。変更しない |
+| `environments/env-1..3/` | **凍結** | 初期プロトタイプ |
+| `webapp/` | **未使用** | React + FastAPI の骨組み。本研究では使わない |
 
-All `env-*` environments are **static HTML/CSS/JS** — no build step. They require a local HTTP server to work (ES Modules cannot load from `file://`).
+`webapp/` を使わない理由：深度推定モデルは ONNX Runtime Web でブラウザ内実行するため、バックエンドが不要。React を挟むとビルド手順が増えるだけで得るものがない。
 
-## Running the Environments
+## 最重要の規律：core は 2 実装ある
 
-Each environment is standalone. Start any one with:
+`simulator/core/` と `pipeline/core/` は、**`spec/` に定めた同一仕様の 2 実装**である。
+
+- 学習と評価は Python、推論はブラウザで動く。**両者の入力表現が一致していなければ、学習したモデルはシミュレータで別の分布の入力を受け取る。**
+- しかもこの食い違いはテストで気づきにくい。モデルは動くし、それらしい値を返す。
+- したがって **片方を変えたら、他方と `spec/vectors/` を同じコミットで直す。**
+
+`spec/vectors/` は両実装が通すべき入出力の組（JSON）。`HandFrame` と `DepthEstimate` を与えて、3 次元位置・正規化入力ベクトル・コンタミネーション判定の期待値を記す。**両実装が同じ値を再現することを確認する。**
+
+## 座標系・単位の約束（両実装が従う）
+
+- **長さは mm。** 深度センサは 0.1 mm 単位で出すが、`core` の境界では mm に揃える
+- **時刻はエポックミリ秒。** `performance.now()` のような単調時計を `HandFrame` に入れない
+- **時刻は撮像側を軸にする。** `HandFrame.timestampMs` は撮影時刻（`mediaTime` 由来、`spec/handframe.md` 第 3 節）、D405 は `depth_ts_ms`。到着側の時刻（返却時刻、`host_epoch_ms`）は診断用
+- **カメラ座標系は OpenCV 慣習。** 光軸 +Z（奥が正）、+X 右、+Y 下
+- **`HandFrame` の座標は鏡像化しない。** 鏡像化は描画層だけの責任
+- **左手の x 反転はモデル入力を作るときだけ。** `HandFrame` は生のまま持つ
+- **深度が無効なランドマークは真偽値マスクで表す。** NaN を使わない（計算で伝播して追えなくなる）
+- **速度は `HandFrame` の属性ではない。** フレーム列を受け取る選別器が計算する（推論は 1 フレーム独立のため）
+
+## 起動方法
 
 ```bash
-cd environments/env-4   # or env-1, env-2, env-3
+# シミュレータ（静的。ビルド不要。ES Modules のため file:// では動かない）
+cd simulator
 python -m http.server 8080
-# Open http://localhost:8080
-```
+# → http://localhost:8080
 
-There is no build, lint, or test command for the `env-*` environments.
-
-## Running the Frontend (React / Vite)
-
-```bash
-cd webapp/frontend
-npm install
-npm run dev       # starts at http://localhost:3000
-npm run build
-npm run preview
-```
-
-`VITE_API_URL` in `webapp/frontend/.env.local` points to the backend (`http://localhost:8000`).
-
-## Running the Backend (FastAPI)
-
-```bash
-cd webapp/backend
+# パイプライン
+cd pipeline
 .\venv\Scripts\activate      # Windows PowerShell
 pip install -r requirements.txt
-uvicorn main:app --reload    # starts at http://localhost:8000
 ```
 
-The backend currently only serves health-check endpoints (`/` and `/api/health`). CORS is open to `http://localhost:5173`.
+`environments/env-*` も同様に `python -m http.server` で動く。
 
-## Architecture
+## 各ディレクトリの詳細
 
-### env-* Environments (Active Prototype Work)
+根には書かない。それぞれの CLAUDE.md を見ること。
 
-Each environment follows the same three-module pattern:
+- `simulator/CLAUDE.md` — 層の分け方、DOM を触らない規律、env-4 からの流用点
+- `pipeline/CLAUDE.md` — 収録手順、較正値、学習・評価
+- `environments/env-4/CLAUDE.md` — 凍結した 2D 実装の構造
 
-| File | Class | Role |
-|------|-------|------|
-| `js/handTracking.js` | `HandTracker` | MediaPipe initialization, webcam, `detectHands()`, landmark smoothing |
-| `js/gestures.js` | `GestureRecognizer` | FIST/OPEN gesture detection, palm center, hysteresis |
-| `js/main.js` | `HandGridController` | Grid/object management, grab/drop, contamination scoring, experiment protocol, draw loop |
+## 既知の注意点
 
-Entry point: `index.html` loads `js/main.js` as `<script type="module">`. MediaPipe is dynamically imported from `esm.sh` CDN at runtime — no local install needed.
-
-**Per-frame data flow:**
-```
-HandTracker.detectHands()
-  → per hand: { landmarks, worldLandmarks, handedness }
-    → GestureRecognizer.recognize()
-      → { gesture: FIST/OPEN/NONE, palmCenter, isBack }
-    → processHands() — grab/drop/pipette
-    → updateContamination()
-    → checkProtocolStep()
-    → drawHandLandmarks()
-```
-
-### Coordinate System
-
-- Camera video is displayed mirror-flipped via CSS `scaleX(-1)`.
-- `getCellIndex(x, y)` receives normalized coordinates and **inverts x** (`flippedX = 1 - x`) before mapping to grid cell index.
-- `worldLandmarks` (meter-scale 3D) are used only for front/back-of-hand detection via palm normal z.
-
-### Differences Between Environments
-
-| Env | MediaPipe model | Notable features |
-|-----|----------------|-----------------|
-| env-1 | Hand Landmarker | Three.js 3D particle effects, no grid |
-| env-2 | Hand Landmarker | Grid + grab/drop, basic contamination |
-| env-3 | **Holistic** (hand + full-body pose) | Adds pose wrist to contamination scoring |
-| env-4 | Hand Landmarker only | Adds **pipette object** (aspirate/dispense); lighter than env-3 |
-
-### Experiment Protocol (env-3 / env-4)
-
-Active only when grid is **3×3** and experiment mode is ON.
-
-- Objects start at cells 6, 7, 8 (bottom row).
-- Phase 1: move 6→3, 7→4, 8→5 in order.
-- Phase 2: move 3→6, 4→7, 5→8 in order.
-- Any out-of-order drop triggers `PhaseFailed`; reset requires page restart.
-- Each object tracks its origin via `dataset.initialCell`.
-
-### env-4 Pipette (env-4 specific)
-
-- Pipette image fixed to upper-right 3×2 cells, displayed landscape.
-- Aspirate condition: thumbs-up-like pose with palm center overlapping the pipette tip, excluding pinch gestures (`pipetteSuckPoseOk()`).
-- Liquid level 0–100; at ≥99.5 ("full"), liquid is dispensed into the box at the pipette mouth.
-
-### Frontend (React)
-
-`webapp/frontend/` is a React + Three.js + `@react-three/fiber` scaffold built with Vite. The `HAND_CONNECTIONS` and `JOINT_COLORS` constants in `webapp/frontend/constants.ts` define the 21-landmark hand skeleton used for rendering.
-
-## Known Issues / Caveats
-
-- `main.js` in env-3/env-4 contains `fetch('http://127.0.0.1:7242/...')` debug logging calls. These fail silently if no local log server is running, but should be removed before any production use.
-- `smoothingFactor = 1.0` in env-4's `HandTracker` means landmark smoothing is effectively disabled. Values of 0.6–0.85 reduce jitter.
+- `environments/env-3` に実験プロトコル（グリッド移動の順序判定、`PhaseFailed`）があるとされるが**未確認**。env-4 には無い
+- `backend/.env`（Gemini の API キーを含む）は、コミット e6712d9 から 655ffa6 の直前まで履歴に残っている。削除はしたが、履歴からは消えていない

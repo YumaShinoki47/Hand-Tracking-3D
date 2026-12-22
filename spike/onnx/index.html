@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>スパイクB — ONNX Runtime Web が通るか</title>
+<style>
+  :root { --navy:#1F3864; --pale:#EEF3FA; --rule:#333; --ink:#1A1A1A; }
+  body { font-family:'Yu Gothic Medium','Yu Gothic','Hiragino Kaku Gothic ProN','Noto Sans CJK JP',sans-serif;
+         color:var(--ink); max-width:860px; margin:40px auto; padding:0 24px; line-height:1.9; }
+  h1 { font-size:20px; border-bottom:2px solid var(--navy); padding-bottom:8px; }
+  h2 { font-size:15px; margin-top:28px; color:var(--navy); }
+  button { font:inherit; padding:10px 22px; background:var(--navy); color:#fff; border:0; cursor:pointer; }
+  button:disabled { background:#aaa; cursor:default; }
+  pre { background:var(--pale); padding:16px; overflow-x:auto; font-size:13px; line-height:1.6;
+        font-family:'Consolas','Courier New',monospace; white-space:pre-wrap; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th,td { border:1px solid var(--rule); padding:6px 10px; text-align:left; }
+  th { background:var(--pale); }
+  .ok { color:#1F3864; font-weight:bold; }
+  .ng { color:#B00020; font-weight:bold; }
+  small { color:#666; }
+</style>
+</head>
+<body>
+<h1>スパイクB — ONNX Runtime Web が通るか</h1>
+
+<p>42次元入力 → 128 → 128 → 1 の MLP（<code>model.onnx</code>, 89KB）を読み込んで推論します。
+本番のモデルと同じ演算子（Gemm / Relu）・同じ入出力形状です。</p>
+
+<p><button id="go">実行</button> <button id="copy" disabled>結果をコピー</button></p>
+
+<div id="out"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/ort.min.js"></script>
+<script>
+const out = document.getElementById('out');
+const log = [];
+function say(html, text) { out.insertAdjacentHTML('beforeend', html); if (text !== undefined) log.push(text); }
+
+function stats(a) {
+  const s = [...a].sort((x, y) => x - y);
+  const q = p => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+  return { mean: a.reduce((x, y) => x + y, 0) / a.length, p50: q(0.5), p95: q(0.95), max: s[s.length - 1] };
+}
+const f3 = v => v.toFixed(3);
+
+document.getElementById('go').onclick = async () => {
+  document.getElementById('go').disabled = true;
+  out.innerHTML = '';
+  log.length = 0;
+  log.push('=== スパイクB: ONNX Runtime Web ===');
+  log.push('UA: ' + navigator.userAgent);
+
+  // 単一スレッドに固定する。
+  // マルチスレッドは SharedArrayBuffer を使うので COOP/COEP ヘッダが要る。
+  // python -m http.server はそれを送らないため、1 にしないと初期化に失敗しうる。
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/';
+
+  say('<h2>環境</h2>');
+  const rows = [
+    ['ort バージョン', ort.env.versions ? ort.env.versions.common : '(不明)'],
+    ['SIMD', String(ort.env.wasm.simd)],
+    ['スレッド数', String(ort.env.wasm.numThreads)],
+    ['crossOriginIsolated', String(self.crossOriginIsolated)],
+    ['WebGPU', ('gpu' in navigator) ? 'navigator.gpu あり' : 'なし'],
+    ['論理コア数', String(navigator.hardwareConcurrency)],
+  ];
+  say('<table>' + rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('') + '</table>');
+  rows.forEach(r => log.push(r[0] + ': ' + r[1]));
+
+  // --- セッション生成 ---------------------------------------------------
+  say('<h2>セッション生成</h2>');
+  let sess, tLoad;
+  try {
+    const t0 = performance.now();
+    sess = await ort.InferenceSession.create('./model.onnx', {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+    tLoad = performance.now() - t0;
+    say(`<p class="ok">成功 — ${f3(tLoad)} ms</p>`, `セッション生成: 成功 ${f3(tLoad)} ms`);
+    say(`<p><small>入力 ${JSON.stringify(sess.inputNames)} / 出力 ${JSON.stringify(sess.outputNames)}</small></p>`,
+        `入出力: ${sess.inputNames} -> ${sess.outputNames}`);
+  } catch (e) {
+    say(`<p class="ng">失敗 — ${e.message}</p><pre>${e.stack || ''}</pre>`,
+        'セッション生成: 失敗 ' + e.message);
+    document.getElementById('copy').disabled = false;
+    document.getElementById('go').disabled = false;
+    return;
+  }
+
+  // --- バッチ1の推論（本番の推論時と同じ条件） --------------------------
+  say('<h2>バッチ1の推論（1フレーム1回・本番条件）</h2>');
+  const x1 = new Float32Array(42);
+  for (let i = 0; i < 42; i++) x1[i] = Math.random() * 2 - 1;
+
+  // ウォームアップ 50 回（最初の数回は JIT と確保で遅い）
+  for (let i = 0; i < 50; i++) {
+    await sess.run({ input: new ort.Tensor('float32', x1, [1, 42]) });
+  }
+  const lat = [];
+  let last = 0;
+  for (let i = 0; i < 1000; i++) {
+    const t = new ort.Tensor('float32', x1, [1, 42]);
+    const t0 = performance.now();
+    const r = await sess.run({ input: t });
+    lat.push(performance.now() - t0);
+    last = r.output.data[0];
+  }
+  const s1 = stats(lat);
+  say(`<table><tr><th>平均</th><td>${f3(s1.mean)} ms</td></tr>`
+    + `<tr><th>中央値</th><td>${f3(s1.p50)} ms</td></tr>`
+    + `<tr><th>p95</th><td>${f3(s1.p95)} ms</td></tr>`
+    + `<tr><th>最大</th><td>${f3(s1.max)} ms</td></tr>`
+    + `<tr><th>出力例</th><td>${last.toFixed(6)}</td></tr></table>`);
+  log.push(`バッチ1 (n=1000): 平均 ${f3(s1.mean)} / 中央値 ${f3(s1.p50)} / p95 ${f3(s1.p95)} / 最大 ${f3(s1.max)} ms`);
+
+  const budget = 1000 / 30;
+  const pct = (s1.p95 / budget * 100).toFixed(2);
+  say(`<p>33.3 ms のフレーム予算に対して p95 は <b>${pct}%</b>。`
+    + (s1.p95 < budget * 0.1 ? ' <span class="ok">余裕あり。</span>' : ' <span class="ng">無視できない。</span>') + '</p>');
+  log.push(`フレーム予算 33.3ms に対する p95 の割合: ${pct}%`);
+
+  // --- バッチ推論（オフライン評価で使う） -------------------------------
+  say('<h2>バッチ256の推論（オフライン評価用）</h2>');
+  const xb = new Float32Array(256 * 42);
+  for (let i = 0; i < xb.length; i++) xb[i] = Math.random() * 2 - 1;
+  for (let i = 0; i < 5; i++) await sess.run({ input: new ort.Tensor('float32', xb, [256, 42]) });
+  const latb = [];
+  for (let i = 0; i < 50; i++) {
+    const t0 = performance.now();
+    await sess.run({ input: new ort.Tensor('float32', xb, [256, 42]) });
+    latb.push(performance.now() - t0);
+  }
+  const sb = stats(latb);
+  say(`<p>256件で平均 ${f3(sb.mean)} ms（1件あたり ${f3(sb.mean / 256)} ms）。`
+    + `動的バッチが効いています。</p>`);
+  log.push(`バッチ256 (n=50): 平均 ${f3(sb.mean)} ms = 1件 ${f3(sb.mean / 256)} ms`);
+
+  // --- WebGPU が使えるか（参考） ----------------------------------------
+  say('<h2>WebGPU（参考）</h2>');
+  if (!('gpu' in navigator)) {
+    say('<p>この環境では WebGPU が使えません。このモデルの大きさなら WASM で十分です。</p>', 'WebGPU: なし');
+  } else {
+    try {
+      const g = await ort.InferenceSession.create('./model.onnx', { executionProviders: ['webgpu'] });
+      const t0 = performance.now();
+      for (let i = 0; i < 100; i++) await g.run({ input: new ort.Tensor('float32', x1, [1, 42]) });
+      const ms = (performance.now() - t0) / 100;
+      say(`<p>WebGPU でも生成できました。1回あたり ${f3(ms)} ms。`
+        + `<small>この規模では転送の往復が効くので WASM より遅いのが普通です。</small></p>`,
+        `WebGPU: 生成成功 1回 ${f3(ms)} ms`);
+    } catch (e) {
+      say(`<p>WebGPU では生成できませんでした（${e.message}）。WASM で進めれば問題ありません。</p>`,
+          'WebGPU: 生成失敗 ' + e.message);
+    }
+  }
+
+  say('<h2>結論</h2>');
+  const verdict = s1.p95 < budget * 0.1
+    ? '通る。推論はフレーム予算をほとんど消費しない。'
+    : 'セッションは通るが、推論コストが無視できない。計測値を見て判断すること。';
+  say(`<p class="ok">${verdict}</p>`, '結論: ' + verdict);
+
+  document.getElementById('copy').disabled = false;
+  document.getElementById('go').disabled = false;
+};
+
+document.getElementById('copy').onclick = () => {
+  navigator.clipboard.writeText(log.join('\n'));
+  document.getElementById('copy').textContent = 'コピーしました';
+};
+</script>
+</body>
+</html>

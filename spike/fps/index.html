@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>スパイクA — ブラウザで30fpsを保ったまま収録できるか</title>
+<style>
+  :root { --navy:#1F3864; --pale:#EEF3FA; --rule:#333; --ink:#1A1A1A; }
+  body { font-family:'Yu Gothic Medium','Yu Gothic','Hiragino Kaku Gothic ProN','Noto Sans CJK JP',sans-serif;
+         color:var(--ink); max-width:1000px; margin:32px auto; padding:0 24px; line-height:1.8; }
+  h1 { font-size:20px; border-bottom:2px solid var(--navy); padding-bottom:8px; }
+  h2 { font-size:15px; margin-top:26px; color:var(--navy); }
+  button { font:inherit; padding:10px 22px; background:var(--navy); color:#fff; border:0; cursor:pointer; margin-right:8px; }
+  button:disabled { background:#aaa; cursor:default; }
+  #stage { position:relative; width:640px; height:480px; background:#000; }
+  #stage video, #stage canvas { position:absolute; inset:0; width:640px; height:480px; transform:scaleX(-1); }
+  table { border-collapse:collapse; width:100%; font-size:14px; margin-top:8px; }
+  th,td { border:1px solid var(--rule); padding:6px 10px; text-align:left; }
+  th { background:var(--pale); width:38%; }
+  .ok { color:#1F3864; font-weight:bold; }
+  .ng { color:#B00020; font-weight:bold; }
+  #status { font-size:15px; font-weight:bold; color:var(--navy); min-height:1.8em; }
+  small { color:#666; }
+</style>
+</head>
+<body>
+<h1>スパイクA — ブラウザで30fpsを保ったまま収録できるか</h1>
+
+<p>内蔵カメラを <b>640×480 固定</b>（較正と同じ）で開き、MediaPipe Hands を毎フレーム回しながら
+HandFrame をメモリに溜めます。<b>収録なし30秒 → 収録あり30秒</b>を続けて測り、差を見ます。</p>
+
+<p><button id="prep">① カメラとモデルを準備</button>
+   <button id="run" disabled>② 計測開始（約65秒）</button>
+   <button id="load" disabled>負荷モード 開始</button>
+   <button id="copy" disabled>結果をコピー</button>
+   <button id="csv" disabled>時刻 CSV を保存</button></p>
+
+<p><small>負荷モード：「収録あり」と同じ負荷（MediaPipe・描画・録画）を、もう一度押すまでかけ続けます。
+D405 の受け入れ試験用。<b>ブラウザを最小化したりタブを切り替えたりすると、フレームが来なくなり負荷が止まります。</b>
+ウィンドウは見える場所に置いたまま、ターミナルを横に並べてください。</small></p>
+
+<p id="status">準備してください。</p>
+
+<div id="stage"><video id="v" playsinline muted></video><canvas id="c" width="640" height="480"></canvas></div>
+
+<div id="out"></div>
+
+<script type="module">
+const S = document.getElementById('status');
+const out = document.getElementById('out');
+const video = document.getElementById('v');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const log = [];
+const f1 = v => v.toFixed(1), f2 = v => v.toFixed(2);
+
+const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+let hl = null, stream = null, settings = null;
+
+// ---------------------------------------------------------------- 準備
+document.getElementById('prep').onclick = async () => {
+  document.getElementById('prep').disabled = true;
+  try {
+    S.textContent = 'カメラを開いています…';
+    // exact: 較正と同じ 640x480 でなければ失敗させる。ideal だと黙って 1280x720 になる。
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { exact: 640 }, height: { exact: 480 }, frameRate: { ideal: 30 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    settings = stream.getVideoTracks()[0].getSettings();
+
+    S.textContent = 'MediaPipe を読み込んでいます…';
+    const { FilesetResolver, HandLandmarker } =
+      await import('https://esm.sh/@mediapipe/tasks-vision@0.10.32');
+    const vision = await FilesetResolver.forVisionTasks(
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm');
+    hl = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate: 'GPU',
+      },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    });
+
+    S.innerHTML = `準備できました（実際の解像度 <b>${settings.width}×${settings.height}</b>、`
+                + `要求fps ${settings.frameRate}）。手を映してから②を押してください。`;
+    document.getElementById('run').disabled = false;
+    document.getElementById('load').disabled = false;
+  } catch (e) {
+    S.innerHTML = `<span class="ng">準備に失敗: ${e.name} — ${e.message}</span>`;
+    document.getElementById('prep').disabled = false;
+  }
+};
+
+// ------------------------------------------------------------- 計測本体
+function newRun(label, rec) {
+  return { label, rec, firstPresented: null, lastPresented: null, processed: 0,
+           detectMs: [], gapMs: [], lastNow: 0, frames: [], wlNull: 0, handSeen: 0,
+           recBytes: 0, t0: 0, t1: 0, jsonlBytes: 0, nFrames: 0, tm: [] };
+}
+
+// ------------------------------------------------- ブラウザ側の時刻の揺れ（2026-12-22 追加）
+// HandFrame の時刻は rVFC のコールバックが返った時刻（返却時刻）で、PC の都合で揺れる。
+// mediaTime はフレームに付いたメディアの時刻で、撮像側の時計に乗っているはず。
+// 「返却時刻 − mediaTime」の揺れが、D405 側の「到着 − 撮像」（幅 2.0 ms）と同じ意味の量になる。
+// captureTime（撮像時刻）が埋まっていれば、ブラウザ側も撮像時刻を書ける。
+const TM_COLS = ['cb_now_ms', 'perf_ms', 'media_time_ms', 'capture_time_ms', 'receive_time_ms',
+                 'expected_display_ms', 'presentation_ms', 'presented_frames', 'processing_ms'];
+function q(sorted, p) { return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0; }
+function spread(a) {
+  // 中央値からの差の分布。標準偏差と、外れ値に強い 1.4826 × MAD を両方出す
+  if (!a.length) return null;
+  const s = [...a].sort((x, y) => x - y), med = q(s, 0.5);
+  const dev = a.map(x => x - med), ds = [...dev].sort((x, y) => x - y);
+  const mean = dev.reduce((x, y) => x + y, 0) / dev.length;
+  const sd = Math.sqrt(dev.reduce((x, y) => x + (y - mean) ** 2, 0) / dev.length);
+  const mad = q([...dev].map(Math.abs).sort((x, y) => x - y), 0.5) * 1.4826;
+  return { med, sd, mad, p1: q(ds, 0.01), p99: q(ds, 0.99), max: ds[ds.length - 1], min: ds[0], n: a.length };
+}
+function timing(r) {
+  const tm = r.tm, num = v => typeof v === 'number' && isFinite(v) && v > 0;
+  const media = tm.filter(t => num(t[2]));
+  const mdiff = [];
+  for (let i = 1; i < media.length; i++) mdiff.push(media[i][2] - media[i - 1][2]);
+  const cap = tm.filter(t => num(t[3])), rcv = tm.filter(t => num(t[4]));
+  // コールバックが間に合わずフレームを飛ばすと、間隔は周期の 2 倍・3 倍になる。周期の整数倍からの
+  // ずれだけを見る（2026-12-22：飛ばしを「揃っていない」と誤判定していた）
+  const per = mdiff.length ? [...mdiff].sort((x, y) => x - y)[Math.floor(mdiff.length / 2)] : 0;
+  const resid = per ? mdiff.map(d => d - Math.max(1, Math.round(d / per)) * per) : [];
+  const skipped = per ? mdiff.filter(d => Math.round(d / per) >= 2).length : 0;
+  // mediaTime の時計と performance の時計の進み方の差［ppm］。最初と最後の 2 割の中央値の差から
+  let ppm = null;
+  if (media.length >= 50) {
+    const k = Math.floor(media.length * 0.2), med = a => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+    const head = media.slice(0, k), tail = media.slice(-k);
+    const dOff = med(tail.map(t => t[1] - t[2])) - med(head.map(t => t[1] - t[2]));
+    const dT = med(tail.map(t => t[2])) - med(head.map(t => t[2]));
+    if (dT > 0) ppm = dOff / dT * 1e6;
+  }
+  // 2026-12-22 の実測：この PC の内蔵カメラでは mediaTime の間隔が 32 ms と 48 ms の 2 値（およそ 11:1、
+  // 平均 33.3 ms）。16 ms 刻みになっているかを数える
+  const on16 = mdiff.length ? mdiff.filter(d => Math.abs(d / 16 - Math.round(d / 16)) * 16 < 1).length / mdiff.length : 0;
+  return {
+    n: tm.length, period: per, resid: spread(resid), skipped, ppm, on16,
+    meanPeriod: media.length > 1 ? (media[media.length - 1][2] - media[0][2]) / (media.length - 1) : 0,
+    mediaDiff: spread(mdiff),
+    perfMinusMedia: spread(media.map(t => t[1] - t[2])),
+    nowMinusMedia: spread(media.map(t => t[0] - t[2])),
+    capN: cap.length, rcvN: rcv.length,
+    perfMinusCap: spread(cap.map(t => t[1] - t[3])),
+    capMinusMedia: spread(cap.filter(t => num(t[2])).map(t => t[3] - t[2])),
+  };
+}
+let csvRuns = [];
+function saveCsv() {
+  const lines = ['run,' + TM_COLS.join(',') + ',epoch_ms'];
+  for (const r of csvRuns)
+    for (const t of r.tm)
+      lines.push([r.label, ...t.map(v => (typeof v === 'number' && isFinite(v)) ? v.toFixed(3) : ''),
+                  (performance.timeOrigin + t[1]).toFixed(3)].join(','));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
+  a.download = `browser_timing_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  a.click();
+}
+// 本番では HandFrame を JSONL に書き出して手放す。同じく直列化して大きさだけ数え、メモリには溜めない。
+function flushFrames(r) {
+  if (!r.frames.length) return;
+  r.jsonlBytes += new Blob([r.frames.map(f => JSON.stringify(f)).join('\n') + '\n']).size;
+  r.nFrames += r.frames.length;
+  r.frames = [];
+}
+function stats(a) {
+  if (!a.length) return { mean: 0, p50: 0, p95: 0, max: 0 };
+  const s = [...a].sort((x, y) => x - y);
+  const q = p => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+  return { mean: a.reduce((x, y) => x + y, 0) / a.length, p50: q(0.5), p95: q(0.95), max: s[s.length - 1] };
+}
+
+let run = null, lastTs = -1;
+
+function onFrame(now, md) {
+  const pnow = performance.now();   // 返却時刻（本番の HandFrame が書く時刻）
+  if (!run) return;
+  run.tm.push([now, pnow, md.mediaTime * 1000, md.captureTime, md.receiveTime,
+               md.expectedDisplayTime, md.presentationTime, md.presentedFrames, md.processingDuration]);
+  if (run.firstPresented === null) run.firstPresented = md.presentedFrames;
+  run.lastPresented = md.presentedFrames;
+  if (run.lastNow) run.gapMs.push(now - run.lastNow);
+  run.lastNow = now;
+
+  // MediaPipe は単調増加のタイムスタンプを要求する
+  let ts = Math.round(now);
+  if (ts <= lastTs) ts = lastTs + 1;
+  lastTs = ts;
+
+  const a = performance.now();
+  let res = null;
+  try { res = hl.detectForVideo(video, ts); } catch (e) { /* 落ちたフレームは数えない */ }
+  run.detectMs.push(performance.now() - a);
+  run.processed++;
+
+  if (res) {
+    // 本番と同じ形の HandFrame を作って溜める（メモリとサイズを現実的に測るため）
+    const hands = [];
+    for (let i = 0; i < res.landmarks.length; i++) {
+      const wl = res.worldLandmarks && res.worldLandmarks[i];
+      run.handSeen++;
+      if (!wl) run.wlNull++;
+      hands.push({
+        hd: res.handedness[i][0].categoryName,
+        sc: +res.handedness[i][0].score.toFixed(4),
+        lm: res.landmarks[i].map(p => [+p.x.toFixed(5), +p.y.toFixed(5)]),
+        wl: wl ? wl.map(p => [+(p.x * 1000).toFixed(2), +(p.y * 1000).toFixed(2), +(p.z * 1000).toFixed(2)]) : null,
+      });
+    }
+    run.frames.push({ t: +(md.mediaTime * 1000).toFixed(3), w: ts, hands });
+
+    // 本番と同じく骨格を描く（描画の負荷も込みで測る）
+    ctx.clearRect(0, 0, 640, 480);
+    ctx.strokeStyle = '#1F3864'; ctx.lineWidth = 2;
+    for (const h of res.landmarks) {
+      ctx.beginPath();
+      for (const [p, q] of CONN) { ctx.moveTo(h[p].x * 640, h[p].y * 480); ctx.lineTo(h[q].x * 640, h[q].y * 480); }
+      ctx.stroke();
+      ctx.fillStyle = '#B00020';
+      for (const p of h) { ctx.beginPath(); ctx.arc(p.x * 640, p.y * 480, 3, 0, 6.283); ctx.fill(); }
+    }
+  }
+  video.requestVideoFrameCallback(onFrame);
+}
+
+// 計測を始め、止める関数を返す。status(run, 経過秒) が状態表示の文字列を作る。
+function beginRun(label, rec, status) {
+  run = newRun(label, rec);
+  lastTs = -1;
+  let mr = null;
+  if (rec) {
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      ? 'video/webm;codecs=vp9' : 'video/webm';
+    mr = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 2_500_000 });
+    run.mime = mime;
+    mr.ondataavailable = e => { run && (run.recBytes += e.data.size); };
+    mr.start(1000);
+  }
+  run.t0 = performance.now();
+  video.requestVideoFrameCallback(onFrame);
+  const me = run;
+  const tick = setInterval(() => {
+    flushFrames(me);
+    S.innerHTML = status(me, (performance.now() - me.t0) / 1000);
+  }, 500);
+
+  return () => new Promise(resolve => {
+    clearInterval(tick);
+    me.t1 = performance.now();
+    run = null;
+    if (mr) {
+      // stop() の直後に最後の ondataavailable が来るので、そこまで me に数える
+      mr.ondataavailable = e => { me.recBytes += e.data.size; };
+      mr.onstop = () => resolve(me);
+      mr.stop();
+    } else resolve(me);
+  });
+}
+
+function startRun(label, rec, seconds) {
+  const stop = beginRun(label, rec,
+    (r, el) => `${label} — ${el.toFixed(0)} / ${seconds} 秒、処理 ${r.processed} フレーム`);
+  return new Promise(resolve => setTimeout(() => stop().then(resolve), seconds * 1000));
+}
+
+function report(r) {
+  const sec = (r.t1 - r.t0) / 1000;
+  const delivered = (r.lastPresented ?? 0) - (r.firstPresented ?? 0) + 1;
+  const d = stats(r.detectMs), g = stats(r.gapMs);
+  flushFrames(r);
+  const bytes = r.jsonlBytes;
+  return {
+    sec, delivered, processed: r.processed,
+    cameraFps: delivered / sec, procFps: r.processed / sec,
+    dropPct: delivered ? (1 - r.processed / delivered) * 100 : 0,
+    d, g, bytes, bytesPerFrame: r.nFrames ? bytes / r.nFrames : 0,
+    wlNullPct: r.handSeen ? r.wlNull / r.handSeen * 100 : 0,
+    handSeen: r.handSeen, recBytes: r.recBytes, mime: r.mime,
+    over33: r.gapMs.filter(x => x > 40).length,
+    tmg: timing(r),
+  };
+}
+
+function table(name, x) {
+  const rows = [
+    ['計測時間', `${f1(x.sec)} 秒`],
+    ['カメラが配信したフレーム', `${x.delivered}（${f2(x.cameraFps)} fps）`],
+    ['MediaPipe を通したフレーム', `${x.processed}（${f2(x.procFps)} fps）`],
+    ['取りこぼし率', `${f2(x.dropPct)} %`],
+    ['40ms を超えたフレーム間隔', `${x.over33} 回`],
+    ['推論時間 平均 / p95 / 最大', `${f2(x.d.mean)} / ${f2(x.d.p95)} / ${f2(x.d.max)} ms`],
+    ['フレーム間隔 中央値 / p95 / 最大', `${f2(x.g.p50)} / ${f2(x.g.p95)} / ${f2(x.g.max)} ms`],
+    ['HandFrame の JSONL サイズ', `${(x.bytes / 1024 / 1024).toFixed(2)} MB（1フレーム ${Math.round(x.bytesPerFrame)} B）`],
+    ['手を検出したのべ本数', String(x.handSeen)],
+    ['worldLandmarks が null', `${f2(x.wlNullPct)} %`],
+  ];
+  if (x.recBytes) rows.push(['録画サイズ', `${(x.recBytes / 1024 / 1024).toFixed(2)} MB（${x.mime}）`]);
+  const t = x.tmg, sp = o => o ? `標準偏差 ${f2(o.sd)} / 1.4826×MAD ${f2(o.mad)} / p1〜p99 ${f2(o.p1)}〜${f2(o.p99)} / 最大 ${f2(o.max)} ms（中央値 ${f1(o.med)}）` : '—';
+  rows.push(['mediaTime の間隔', t.resid ? `周期 ${f2(t.period)} ms、周期の整数倍からのずれ p1〜p99 ${f2(t.resid.p1)}〜${f2(t.resid.p99)} ms（コールバックが飛ばしたフレーム ${t.skipped} 回）` : 'mediaTime なし']);
+  rows.push(['mediaTime の時計の進み方の差', t.ppm === null ? '—' : `${t.ppm.toFixed(0)} ppm（10 分で ${(t.ppm * 600e-6 * 1000).toFixed(1)} ms ずれる。計測が短いと粗い）`]);
+  rows.push(['返却時刻 − mediaTime の揺れ', sp(t.perfMinusMedia)]);
+  rows.push(['（参考）コールバックの now − mediaTime', sp(t.nowMinusMedia)]);
+  rows.push(['captureTime', t.capN ? `あり（${t.capN} / ${t.n} フレーム）` : `なし（${t.n} フレームすべて空）`]);
+  if (t.capN) {
+    rows.push(['返却時刻 − captureTime', sp(t.perfMinusCap)]);
+    rows.push(['captureTime − mediaTime の揺れ', sp(t.capMinusMedia)]);
+  }
+  rows.push(['receiveTime', t.rcvN ? `あり（${t.rcvN} / ${t.n} フレーム）` : 'なし']);
+  out.insertAdjacentHTML('beforeend',
+    `<h2>${name}</h2><table>${rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('')}</table>`);
+  log.push('--- ' + name + ' ---');
+  rows.forEach(r => log.push(r[0] + ': ' + r[1]));
+}
+
+// ------------------------------------------------------------ 実行の流れ
+document.getElementById('run').onclick = async () => {
+  document.getElementById('run').disabled = true;
+  document.getElementById('load').disabled = true;
+  out.innerHTML = '';
+  log.length = 0;
+  log.push('=== スパイクA: ブラウザ収録の 30fps ===');
+  log.push('UA: ' + navigator.userAgent);
+  log.push(`解像度: ${settings.width}x${settings.height} / 要求fps ${settings.frameRate}`);
+  log.push(`論理コア数: ${navigator.hardwareConcurrency}`);
+
+  csvRuns = [];
+  document.getElementById('csv').disabled = true;
+  const a = await startRun('収録なし', false, 30);
+  csvRuns.push(a);
+  const ra = report(a);
+  table('収録なし（30秒）', ra);
+
+  S.textContent = '5秒休みます…';
+  await new Promise(r => setTimeout(r, 5000));
+
+  const b = await startRun('収録あり', true, 30);
+  csvRuns.push(b);
+  const rb = report(b);
+  table('収録あり（30秒）', rb);
+
+  // ------------------------------------------------------------ 判定
+  const drop = rb.procFps - ra.procFps;
+  const verdict = [];
+  if (settings.width !== 640 || settings.height !== 480)
+    verdict.push(`<span class="ng">解像度が 640×480 になっていない（${settings.width}×${settings.height}）。較正値が使えない。</span>`);
+  if (rb.procFps >= 28) verdict.push('<span class="ok">収録ありでも 28fps 以上を維持。そのまま進められる。</span>');
+  else if (rb.procFps >= 24) verdict.push('<span class="ng">収録ありで 24〜28fps。速度ゲートは効くが、同期の残留ジッタが見積もりより大きくなる。</span>');
+  else verdict.push('<span class="ng">収録ありで 24fps を下回る。描画を間引くか、録画をやめて landmark だけにする判断が要る。</span>');
+  verdict.push(`収録を入れたことによる低下は <b>${f2(-drop)} fps</b>。`);
+  verdict.push(...timingVerdict(rb.tmg));
+  const perSubject = rb.bytesPerFrame * rb.procFps * 60 * 10 / 1024 / 1024;
+  verdict.push(`この調子なら被験者1人10分で HandFrame は約 <b>${perSubject.toFixed(0)} MB</b>、8人で約 ${(perSubject * 8).toFixed(0)} MB。`);
+
+  out.insertAdjacentHTML('beforeend', '<h2>判定</h2><p>' + verdict.join('<br>') + '</p>');
+  log.push('--- 判定 ---');
+  verdict.forEach(v => log.push(v.replace(/<[^>]+>/g, '')));
+
+  S.textContent = '完了しました。「結果をコピー」で貼り付けてください。';
+  document.getElementById('copy').disabled = false;
+  document.getElementById('csv').disabled = false;
+  document.getElementById('run').disabled = false;
+  document.getElementById('load').disabled = false;
+};
+
+function timingVerdict(t) {
+  const v = [];
+  if (!t.perfMinusMedia) return ['<span class="ng">mediaTime が取れず、ブラウザ側の時刻の揺れを測れませんでした。</span>'];
+  v.push(`ブラウザ側の時刻の揺れ（返却時刻 − mediaTime）：<b>標準偏差 ${f2(t.perfMinusMedia.sd)} ms</b>`
+       + `（外れ値に強い推定 ${f2(t.perfMinusMedia.mad)} ms）。D405 側の同じ量は幅 2.0 ms。`);
+  const rs = t.resid;
+  if (t.on16 > 0.95)
+    v.push(`mediaTime の間隔は ${(t.on16 * 100).toFixed(1)} % が 16 ms 刻み（32 ms と 48 ms の混在、平均 ${f2(t.meanPeriod)} ms）。`
+         + '撮像そのものがこの刻みか、受け渡しが 16 ms 刻みに丸められているかは、ブラウザだけでは区別できない（D405 との突き合わせで決める）。');
+  else if (rs && (rs.p99 - rs.p1) > 4)
+    v.push(`<span class="ng">mediaTime の間隔が揃っていない（周期の整数倍からのずれ p1〜p99 の幅 ${f2(rs.p99 - rs.p1)} ms）。</span>`);
+  else if (rs)
+    v.push(`mediaTime の間隔は周期 ${f2(t.period)} ms の整数倍に揃っている（幅 ${f2(rs.p99 - rs.p1)} ms）。`);
+  if (t.capN) {
+    const d = t.perfMinusCap;
+    v.push(`captureTime は埋まっている（${t.capN} / ${t.n}）が、返却時刻の中央値 ${f1(d.med)} ms 前にすぎない。`
+         + (d.med < 10 ? '<span class="ng">撮像時刻ではなく、Chrome が受け取った時刻と見るべき。</span>' : ''));
+  } else v.push('captureTime は埋まっていません。');
+  return v;
+}
+
+// ------------------------------------------------------------ 負荷モード
+let stopLoad = null, hiddenSince = null, hiddenMs = 0, hiddenCount = 0;
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+document.addEventListener('visibilitychange', () => {
+  if (!stopLoad) return;
+  if (document.hidden) { hiddenSince = performance.now(); hiddenCount++; }
+  else if (hiddenSince !== null) { hiddenMs += performance.now() - hiddenSince; hiddenSince = null; }
+});
+
+document.getElementById('load').onclick = async () => {
+  const btn = document.getElementById('load');
+  if (!stopLoad) {
+    out.innerHTML = '';
+    log.length = 0;
+    hiddenSince = null; hiddenMs = 0; hiddenCount = 0;
+    let prevN = 0, prevT = performance.now(), recentFps = 0;
+    stopLoad = beginRun('負荷モード', true, (r, el) => {
+      const now = performance.now();
+      if (now - prevT >= 2000) { recentFps = (r.processed - prevN) / ((now - prevT) / 1000); prevN = r.processed; prevT = now; }
+      const warn = recentFps && recentFps < 24 ? ' <span class="ng">（24 fps を下回っています）</span>' : '';
+      return `負荷モード（収録あり）実行中 — 経過 <b>${fmtTime(el)}</b>、処理 ${r.processed} フレーム、`
+           + `直近 ${recentFps ? f1(recentFps) : '—'} fps${warn}`;
+    });
+    btn.textContent = '負荷モード 停止';
+    document.getElementById('csv').disabled = true;
+    document.getElementById('run').disabled = true;
+    document.getElementById('copy').disabled = true;
+    return;
+  }
+  btn.disabled = true;
+  const done = await stopLoad();
+  csvRuns = [done];
+  document.getElementById('csv').disabled = false;
+  stopLoad = null;
+  if (hiddenSince !== null) { hiddenMs += performance.now() - hiddenSince; hiddenSince = null; }
+
+  log.push('=== 負荷モード ===');
+  log.push('UA: ' + navigator.userAgent);
+  log.push(`解像度: ${settings.width}x${settings.height} / 要求fps ${settings.frameRate}`);
+  const r = report(done);
+  table(`負荷モード（収録あり、${fmtTime(r.sec)}）`, r);
+
+  const v = [];
+  if (hiddenCount) v.push(`<span class="ng">ページが隠れた時間が ${f1(hiddenMs / 1000)} 秒（${hiddenCount} 回）。その間は負荷がかかっていません。</span>`);
+  else v.push('<span class="ok">ページは最後まで表示されていました。</span>');
+  v.push(...timingVerdict(r.tmg));
+  v.push(r.procFps >= 28 ? `<span class="ok">平均 ${f2(r.procFps)} fps。負荷は本番相当にかかっていました。</span>`
+                         : `<span class="ng">平均 ${f2(r.procFps)} fps。28 fps を下回っています。</span>`);
+  out.insertAdjacentHTML('beforeend', '<h2>判定</h2><p>' + v.join('<br>') + '</p>');
+  log.push('--- 判定 ---');
+  v.forEach(x => log.push(x.replace(/<[^>]+>/g, '')));
+
+  S.textContent = '負荷モードを止めました。「結果をコピー」で貼り付けられます。';
+  btn.textContent = '負荷モード 開始';
+  btn.disabled = false;
+  document.getElementById('run').disabled = false;
+  document.getElementById('copy').disabled = false;
+  document.getElementById('copy').textContent = '結果をコピー';
+};
+
+document.getElementById('csv').onclick = saveCsv;
+
+document.getElementById('copy').onclick = () => {
+  navigator.clipboard.writeText(log.join('\n'));
+  document.getElementById('copy').textContent = 'コピーしました';
+};
+
+if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) {
+  S.innerHTML = '<span class="ng">この環境には requestVideoFrameCallback がありません。'
+              + 'Chrome か Edge で開いてください。</span>';
+  document.getElementById('prep').disabled = true;
+}
+</script>
+</body>
+</html>
