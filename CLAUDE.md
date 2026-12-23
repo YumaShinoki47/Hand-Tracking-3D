@@ -13,6 +13,7 @@
 | `pipeline/` | **現役** | Python 側。収録・同期・データセット構築・学習・評価 |
 | `spike/` | 検証用 | 実装前の実現可能性の確認（ブラウザの fps と時刻、ONNX）。`spike/README.md` |
 | `thesis/` | 原稿用 | 原稿の図 |
+| `calib/` | **現役** | 較正の結果（A1・A2・A5）の JSON。両 `core` とデータセット構築が読む。`calib/README.md` |
 | `data/` | **git 管理外** | 較正値・収録データ。1 名 10 分で約 7.4 GB。`.gitignore` で除外 |
 | `environments/env-4/` | **凍結** | 2D の参照実装。論文の既存実装にあたる。変更しない |
 | `environments/env-1..3/` | **凍結** | 初期プロトタイプ |
@@ -28,7 +29,13 @@
 - しかもこの食い違いはテストで気づきにくい。モデルは動くし、それらしい値を返す。
 - したがって **片方を変えたら、他方と `spec/vectors/` を同じコミットで直す。**
 
-`spec/vectors/` は両実装が通すべき入出力の組（JSON）。`HandFrame` と `DepthEstimate` を与えて、3 次元位置・正規化入力ベクトル・コンタミネーション判定の期待値を記す。**両実装が同じ値を再現することを確認する。**
+`spec/vectors/` は両実装が通すべき入出力の組（JSON）。`HandFrame` と `DepthEstimate` を与えて、3 次元位置・正規化入力ベクトル・コンタミネーション判定の期待値を記す。**両実装が同じ値を再現することを確認する。** 期待値の出どころと形式は `spec/handframe.md` 第 10 節。
+
+```bash
+python spec/vectors/make_vectors.py           # ベクタを作り直す（numpy・OpenCV）
+python pipeline/core/tests/run_vectors.py     # Python 実装（numpy だけ）
+node simulator/core/tests/run_vectors.mjs     # JavaScript 実装（依存なし）
+```
 
 ## 座標系・単位の約束（両実装が従う）
 

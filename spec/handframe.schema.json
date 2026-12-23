@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handframe.schema.json",
+  "title": "HandFrame",
+  "description": "spec/handframe.md 第 3 節の HandFrame（handframes.jsonl の 1 行）。DepthEstimate（第 4 節）は $defs.depthEstimate。スキーマで表せない条件（解像度が較正時と一致する、DepthEstimate の時刻が HandFrame と一致する、landmarks の 0〜1 の範囲外は警告だけ）は両 core の検証関数が受け持つ。長さは mm、時刻はエポックミリ秒。",
+  "$ref": "#/$defs/handFrame",
+  "$defs": {
+    "point2": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "description": "画像左端が 0、右端が 1（画素の端が基準）" },
+        "y": { "type": "number", "description": "画像上端が 0、下端が 1" }
+      },
+      "additionalProperties": false
+    },
+    "point3": {
+      "type": "object",
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "intrinsics": {
+      "type": "object",
+      "required": ["fx", "fy", "cx", "cy", "dist"],
+      "properties": {
+        "fx": { "type": "number", "exclusiveMinimum": 0 },
+        "fy": { "type": "number", "exclusiveMinimum": 0 },
+        "cx": { "type": "number" },
+        "cy": { "type": "number" },
+        "dist": {
+          "type": "array",
+          "description": "[k1, k2, p1, p2, k3]（OpenCV の 5 係数モデル）",
+          "items": { "type": "number" },
+          "minItems": 5,
+          "maxItems": 5
+        }
+      },
+      "additionalProperties": false
+    },
+    "handFrame": {
+      "type": "object",
+      "required": ["timestampMs", "width", "height", "intrinsics", "handedness", "handednessScore", "landmarks", "worldLandmarks"],
+      "properties": {
+        "timestampMs": { "type": "number", "description": "撮影時刻（エポックミリ秒）。performance.timeOrigin + mediaTime × 1000 + C" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "intrinsics": { "$ref": "#/$defs/intrinsics" },
+        "handedness": { "enum": ["Left", "Right"] },
+        "handednessScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "landmarks": {
+          "type": "array",
+          "description": "MediaPipe の正規化座標。平滑化前の生の値",
+          "items": { "$ref": "#/$defs/point2" },
+          "minItems": 21,
+          "maxItems": 21
+        },
+        "worldLandmarks": {
+          "description": "MediaPipe の手中心座標［mm］（MediaPipe はメートルで返すので直す）。取得できなければ null",
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "items": { "$ref": "#/$defs/point3" }, "minItems": 21, "maxItems": 21 }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "depthEstimate": {
+      "type": "object",
+      "required": ["timestampMs", "wristDepthMm", "source", "perLandmarkDepthMm", "valid"],
+      "properties": {
+        "timestampMs": { "type": "number", "description": "対応する HandFrame の時刻" },
+        "wristDepthMm": { "type": "number", "exclusiveMinimum": 0, "description": "手首の表面の深度。内蔵カメラの座標系の Z" },
+        "source": { "enum": ["model", "geometric", "constant", "sensor"] },
+        "perLandmarkDepthMm": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "items": { "type": "number" }, "minItems": 21, "maxItems": 21 }
+          ]
+        },
+        "valid": { "type": "array", "items": { "type": "boolean" }, "minItems": 21, "maxItems": 21 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

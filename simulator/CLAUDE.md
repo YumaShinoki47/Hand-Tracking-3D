@@ -10,12 +10,13 @@
 
 ```
 層1  取得    core/camera.js         getUserMedia、解像度の検証
-層2  入力    core/handFrame.js      HandFrame の生成
-             core/modelInput.js     正規化 42 次元、左手の x 反転
+層2  入力    core/handFrame.js      HandFrame の生成と検証
+             core/modelInput.js     歪みの除去、正規化 42 次元、左手の x 反転
 層3  深度    core/depth/model.js        学習済みモデル（ONNX Runtime Web）
-             core/depth/geometric.js    幾何手法（B2 / B2' / B3）、Z_pnp
+             core/depth/geometric.js    幾何手法（B2₀ / B2 / B2' / B3）。geometry.js の geometricWristDepth を呼ぶ
              core/depth/constant.js     定数出力（B1）
-層4  幾何    core/geometry.js       (HandFrame, DepthEstimate) → カメラ座標の 21 点
+層4  幾何    core/geometry.js       (HandFrame, DepthEstimate) → カメラ座標の 21 点、Z_pnp、手のひら中心
+             core/sqpnp.js          SQPnP（Z_pnp の姿勢。spec 第 6.3 節）
 層5  判定    core/contamination.js  鉛直円柱への侵入判定、イベント単位の計数
 層6  状態    ui/gesture.js          グー・パー判定（env-4 から流用）
              ui/objects.js          蓋・ピペットの把持と追従
@@ -25,6 +26,8 @@
              ui/recorder.js         収録モード
              app.js                 ループのみ。各層を順に呼ぶ
 ```
+
+実装済み（2026-12-23）：`handFrame.js`（検証のみ。MediaPipe の結果から組み立てる部分は収録モードと一緒に作る）、`modelInput.js`、`geometry.js`、`sqpnp.js`、`contamination.js`。**変えたら `node simulator/core/tests/run_vectors.mjs`（リポジトリの根で、依存なし）を通す。** Python 側と同じテストベクタ（`spec/vectors/`）を使う。`core/` の `.js` は ES Modules で、Node からもそのまま読める。
 
 ## 規律
 

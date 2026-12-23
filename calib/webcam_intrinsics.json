@@ -1,0 +1,88 @@
+{
+  "camera": "builtin_webcam",
+  "image_width": 640,
+  "image_height": 480,
+  "square_mm": 25.0,
+  "grid_inner_corners": [
+    9,
+    6
+  ],
+  "num_images": 39,
+  "rms_reproj_px": 0.24849707109092214,
+  "std_fx": 0.5114340759550066,
+  "std_fy": 0.4823057599909863,
+  "std_cx": 0.5854144775299054,
+  "std_cy": 0.5291220099408157,
+  "fx_rel_uncertainty_pct": 0.1008906644091356,
+  "K": [
+    [
+      506.9191277014689,
+      0.0,
+      324.9458472114221
+    ],
+    [
+      0.0,
+      507.5772789988888,
+      243.14345203532008
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "dist": [
+    0.06698478737349671,
+    -0.14798696369343833,
+    0.0007526604963348079,
+    -0.0003553741798322433,
+    0.07892363924907392
+  ],
+  "fov_deg": {
+    "horizontal": 64.52551868672086,
+    "vertical": 50.6127908238745
+  },
+  "distortion_model": "standard5",
+  "source": "A1 (calib_shots, 50-70cm) + A5 webcam frames (stereo_shots/web_*, 29-49cm) の合同較正。A1 単独は webcam_intrinsics_640x480_A1only.json",
+  "images": [
+    "calib_shots/0000.png",
+    "calib_shots/0002.png",
+    "calib_shots/0003.png",
+    "calib_shots/0004.png",
+    "calib_shots/0006.png",
+    "calib_shots/0007.png",
+    "calib_shots/0008.png",
+    "calib_shots/0009.png",
+    "calib_shots/0012.png",
+    "calib_shots/0016.png",
+    "calib_shots/0017.png",
+    "calib_shots/0018.png",
+    "calib_shots/0019.png",
+    "calib_shots/0020.png",
+    "calib_shots/0021.png",
+    "calib_shots/0022.png",
+    "calib_shots/0023.png",
+    "calib_shots/0024.png",
+    "calib_shots/0025.png",
+    "calib_shots/0026.png",
+    "stereo_shots/web_0000.png",
+    "stereo_shots/web_0001.png",
+    "stereo_shots/web_0002.png",
+    "stereo_shots/web_0003.png",
+    "stereo_shots/web_0004.png",
+    "stereo_shots/web_0005.png",
+    "stereo_shots/web_0006.png",
+    "stereo_shots/web_0007.png",
+    "stereo_shots/web_0008.png",
+    "stereo_shots/web_0009.png",
+    "stereo_shots/web_0010.png",
+    "stereo_shots/web_0011.png",
+    "stereo_shots/web_0012.png",
+    "stereo_shots/web_0013.png",
+    "stereo_shots/web_0014.png",
+    "stereo_shots/web_0015.png",
+    "stereo_shots/web_0016.png",
+    "stereo_shots/web_0017.png",
+    "stereo_shots/web_0019.png"
+  ]
+}
