@@ -1,5 +1,7 @@
 :root { --bg: #15181c; --panel: #1e232a; --ink: #e8ecf1; --mute: #9aa4b1; --accent: #f2b84b; --bad: #ff6b6b; }
 * { box-sizing: border-box; }
+/* hidden 属性を display の指定より優先する（#rec などは display: flex を持つ） */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
   font-family: "Yu Gothic UI", "Meiryo", "Hiragino Kaku Gothic ProN", sans-serif; }
 main { display: flex; height: 100vh; }
@@ -26,3 +28,18 @@ h1 { font-size: 17px; margin: 0; color: var(--mute); font-weight: normal; }
 #status div b { color: var(--ink); font-weight: normal; text-align: right; overflow-wrap: anywhere; }
 #status div.bad, #status div.bad b { color: var(--bad); }
 .keys { font-size: 12px; color: var(--mute); margin-top: auto; }
+
+/* 収録モード（ui/recordPanel.js） */
+#rec { border: 1px solid #3a4350; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+#rec h2 { font-size: 15px; margin: 0; color: var(--accent); }
+#rec-setup, #rec-run { display: flex; flex-direction: column; gap: 8px; }
+#rec .field { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#rec .field input { flex: 1; font: inherit; padding: 4px 6px; background: #12151a; color: var(--ink); border: 1px solid #3a4350; border-radius: 4px; }
+#rec .check { font-size: 14px; display: flex; gap: 6px; align-items: center; }
+#rec-gates div, #rec-state div { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+#rec-gates div.bad, #rec-state div.bad { color: var(--bad); }
+#rec-gates div.ok span { color: #7bd88f; }
+#rec button { font: inherit; font-size: 15px; padding: 8px 10px; border-radius: 6px; border: none; background: var(--accent); color: #111; cursor: pointer; }
+#rec button:disabled { background: #3a4350; color: var(--mute); cursor: not-allowed; }
+#rec-stop { background: #d9534f !important; color: #fff !important; }
+#rec-why { margin: 0; font-size: 12.5px; color: var(--mute); white-space: pre-line; }

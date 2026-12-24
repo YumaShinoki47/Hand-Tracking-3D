@@ -97,7 +97,8 @@ export class Renderer {
    * @param {object} v
    *   hands：[{ hf, selected: boolean, gesture: object|null, hover: string|null }]
    *   ws：Workspace、step：deriveStep の結果、done：1 周を終えたか、status：状態表示の配列、
-   *   alert：止まったことなどの警告（空文字なら出さない）
+   *   alert：止まったことなどの警告（空文字なら出さない）、wave：収録の冒頭の手振りの区間か（A6。印を出す）、
+   *   recording：収録中か（R の意味が「次の試行」になる）
    */
   draw(v) {
     const c = this.ctx;
@@ -108,8 +109,25 @@ export class Renderer {
     this._drawPipette(v.ws);
     for (const id of Object.keys(v.ws.lids)) if (v.ws.lids[id].placement === 'held') this._drawLid(id, v.ws);
     if (this.showZones) this._drawZones(v.ws);
+    if (v.wave) this._drawWave();      // 容器の上に描く（印は容器の並びの間にあり、後ろに描くと隠れる）
     this._drawHands(v.hands, v.ws);
     this._drawPanel(v);
+  }
+
+  /** 手振りの印（シートの印の真上で、右手を上下に振る） */
+  _drawWave() {
+    const c = this.ctx;
+    const [x, y] = this._m(this.scene.waveMark.center);
+    c.save();
+    c.strokeStyle = '#f2b84b'; c.lineWidth = 3 * this.k;
+    c.beginPath(); c.arc(x, y, 14 * this.k, 0, 2 * Math.PI); c.stroke();
+    c.beginPath(); c.moveTo(x, y - 60 * this.k); c.lineTo(x, y - 160 * this.k); c.stroke();
+    for (const yy of [y - 60 * this.k, y - 160 * this.k]) {
+      const d = yy < y - 100 * this.k ? -1 : 1;
+      c.beginPath(); c.moveTo(x - 10 * this.k, yy - d * 12 * this.k); c.lineTo(x, yy); c.lineTo(x + 10 * this.k, yy - d * 12 * this.k); c.stroke();
+    }
+    c.restore();
+    this._text('手振り：この上で右手を上下に', [x, y + 26 * this.k], { size: 13, color: '#f2b84b', bold: true });
   }
 
   _drawRests(ws) {
@@ -304,21 +322,22 @@ export class Renderer {
 
   _drawPanel(v) {
     const { step, done } = v;
-    const key = `${step.step}|${step.phase}|${step.unexpected}|${done}`;
+    const key = `${step.step}|${step.phase}|${step.unexpected}|${done}|${!!v.wave}|${!!v.recording}`;
     if (key !== this._panelKey) {
       this._panelKey = key;
       for (const [n, li] of Object.entries(this.stepItems)) {
         const k = Number(n);
-        li.className = done ? 'done' : step.step === k ? 'current' : (typeof step.step === 'number' && k < step.step ? 'done' : '');
+        li.className = v.wave ? '' : done ? 'done' : step.step === k ? 'current' : (typeof step.step === 'number' && k < step.step ? 'done' : '');
       }
       let text;
-      if (done) text = '完了しました。R キーで最初からやり直せます';
+      if (v.wave) text = '手振り：右手だけを、印の上で上下に振る（左手は下ろす）';
+      else if (done) text = v.recording ? '完了しました。R キーで次の試行へ（収録は続いています）' : '完了しました。R キーで最初からやり直せます';
       else if (step.step === 'error') text = STEP_TEXT.error;
       else if (step.step === 5) text = STEP_TEXT[5][step.phase];
       else text = STEP_TEXT[step.step];
-      this.panel.instruction.textContent = done ? text : `${step.step === 'error' ? '' : `工程 ${step.step}：`}${text}`;
+      this.panel.instruction.textContent = done || v.wave ? text : `${step.step === 'error' ? '' : `工程 ${step.step}：`}${text}`;
       this.panel.instruction.className = step.step === 'error' ? 'error' : '';
-      this.panel.warning.textContent = step.unexpected && step.step !== 'error' ? '手順から外れています（記録には残ります）。上の指示に従って続けてください' : '';
+      this.panel.warning.textContent = !v.wave && step.unexpected && step.step !== 'error' ? '手順から外れています（記録には残ります）。上の指示に従って続けてください' : '';
     }
     if (this.panel.alert.textContent !== v.alert) {
       this.panel.alert.textContent = v.alert;

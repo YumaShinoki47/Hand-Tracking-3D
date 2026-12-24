@@ -15,12 +15,27 @@
   </div>
   <aside>
     <h1>無菌操作シミュレータ</h1>
+    <!-- 収録モード（?record）でだけ出す。ui/recordPanel.js -->
+    <section id="rec" hidden>
+      <h2>収録</h2>
+      <div id="rec-setup">
+        <label class="field">被験者 ID <input id="rec-subject" autocomplete="off" spellcheck="false" placeholder="例：pilot、s01"></label>
+        <label class="check"><input type="checkbox" id="rec-d405"> ターミナル B で D405 の記録を始めた</label>
+        <div id="rec-gates"></div>
+        <button id="rec-start" disabled>保存先のフォルダを選んで収録を始める</button>
+        <p id="rec-why"></p>
+      </div>
+      <div id="rec-run" hidden>
+        <div id="rec-state"></div>
+        <button id="rec-stop">収録を終える</button>
+      </div>
+    </section>
     <p id="instruction"></p>
     <p id="warning"></p>
     <p id="alert" hidden></p>
     <ol id="steps"></ol>
     <div id="status"></div>
-    <p class="keys">R：最初からやり直す　L：手の骨格の表示　Z：掴める範囲の表示<br>D：診断の表示　T：診断の記録（CSV）　1 / 2 / 3 / 0：姿勢の印</p>
+    <p class="keys">R：最初からやり直す（収録中は次の試行）　L：手の骨格の表示　Z：掴める範囲の表示<br>D：診断の表示　T：診断の記録（CSV）　1 / 2 / 3 / 0：姿勢の印</p>
   </aside>
 </main>
 <script type="module" src="app.js"></script>
