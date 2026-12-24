@@ -3,22 +3,21 @@
 // 手は合成する（worldLandmarks、mm）。手首が原点、指は −y（上）へ、手のひらは +z を向く。
 
 import { check, finish } from './check.mjs';
-import { GESTURE, FIST_SUBTYPE, GestureRecognizer, fingerStates, classify, thumbExtentMm, thumbBendCos, selectHandsByLabel } from '../ui/gesture.js';
-import { SUCK_EXTENT_MM, DISPENSE_BEND_COS } from '../ui/pipette.js';
+import { GESTURE, FIST_SUBTYPE, GestureRecognizer, fingerStates, classify, thumbIndexMm, selectHandsByLabel } from '../ui/gesture.js';
+import { THUMB_UP_ABOVE_MM, THUMB_DOWN_BELOW_MM } from '../ui/pipette.js';
 
 const v = (x, y, z) => ({ x, y, z });
 const MCP = { 5: v(20, -90, 0), 9: v(0, -95, 0), 13: v(-18, -90, 0), 17: v(-34, -80, 0) };
 const add = (p, x, y, z) => v(p.x + x, p.y + y, p.z + z);
 
-/** 指 4 本は extended で伸ばす・曲げる。thumb は 'out'（伸ばす）/ 'folded'（握る）/ 'bent'（IP を強く曲げる） */
+/** 指 4 本は extended で伸ばす・曲げる。thumb は 'out'（伸ばす）/ 'folded'（握る。先が人差し指の中節に載る） */
 function hand({ extended, thumb }) {
   const w = Array(21);
   w[0] = v(0, 0, 0);
   w[1] = v(20, -15, 0);
   w[2] = v(40, -30, 0);
   if (thumb === 'out') { w[3] = v(68, -42, 0); w[4] = v(95, -50, 0); }
-  else if (thumb === 'folded') { w[3] = v(30, -55, 15); w[4] = v(15, -70, 25); }
-  else { w[3] = v(30, -55, 15); w[4] = v(35, -50, 40); }
+  else { w[3] = v(30, -70, 15); w[4] = v(20, -105, 25); }
   for (const m of [5, 9, 13, 17]) {
     w[m] = MCP[m];
     if (extended) { w[m + 1] = add(w[m], 0, -40, 0); w[m + 2] = add(w[m + 1], 0, -25, 0); w[m + 3] = add(w[m + 2], 0, -22, 0); }
@@ -41,7 +40,6 @@ function transform(w, [a, b, c], s, t = [0, 0, 0]) {
 const OPEN = hand({ extended: true, thumb: 'out' });
 const FIST = hand({ extended: false, thumb: 'folded' });
 const THUMB_UP = hand({ extended: false, thumb: 'out' });
-const PRESS = hand({ extended: false, thumb: 'bent' });
 
 check('パー：5 本伸び → OPEN', classify(fingerStates(OPEN)) === GESTURE.OPEN, `伸び ${fingerStates(OPEN).extendedCount} 本`);
 check('グー：0 本 → FIST', classify(fingerStates(FIST)) === GESTURE.FIST, `伸び ${fingerStates(FIST).extendedCount} 本`);
@@ -57,11 +55,9 @@ for (const [name, w, want] of [['パー', OPEN, GESTURE.OPEN], ['グー', FIST, 
   check(`${name}：回転 4 通り × 大きさ 3 通り（0.001 倍 = m 単位を含む）で同じ判定`, ok);
 }
 
-// ピペットの押し子
-check(`親指を伸ばす：親指の先と手のひら中心の距離 > ${SUCK_EXTENT_MM} mm（吸う）`, thumbExtentMm(THUMB_UP) > SUCK_EXTENT_MM, `${thumbExtentMm(THUMB_UP).toFixed(0)} mm`);
-check(`握った親指：距離 ≤ ${SUCK_EXTENT_MM} mm（吸わない）`, thumbExtentMm(FIST) <= SUCK_EXTENT_MM, `${thumbExtentMm(FIST).toFixed(0)} mm`);
-check(`親指の IP を曲げる：cos < ${DISPENSE_BEND_COS}（出す）`, thumbBendCos(PRESS) < DISPENSE_BEND_COS, thumbBendCos(PRESS).toFixed(2));
-check(`伸ばした親指：cos ≥ ${DISPENSE_BEND_COS}`, thumbBendCos(THUMB_UP) >= DISPENSE_BEND_COS, thumbBendCos(THUMB_UP).toFixed(2));
+// ピペットの押し子：親指の先から人差し指の PIP までの距離
+check(`親指を立てる：距離 > ${THUMB_UP_ABOVE_MM} mm（押し子を離す）`, thumbIndexMm(THUMB_UP) > THUMB_UP_ABOVE_MM, `${thumbIndexMm(THUMB_UP).toFixed(0)} mm`);
+check(`握った親指：距離 < ${THUMB_DOWN_BELOW_MM} mm（押し子を押す）`, thumbIndexMm(FIST) < THUMB_DOWN_BELOW_MM, `${thumbIndexMm(FIST).toFixed(0)} mm`);
 
 // ヒステリシス：ラベルごと、フレームごとに 1 回
 const hf = (label, w) => ({ handedness: label, handednessScore: 0.9, worldLandmarks: w, landmarks: [] });
@@ -93,7 +89,7 @@ const run = seq => {
 {
   const g = new GestureRecognizer();
   const r = g.update(new Map([['Right', hf('Right', null)]])).get('Right');
-  check('worldLandmarks が null なら NONE', r.type === GESTURE.NONE && r.thumbExtentMm === null);
+  check('worldLandmarks が null なら NONE', r.type === GESTURE.NONE && r.thumbIndexMm === null);
 }
 
 // 同じラベルの手が 2 つ：前のフレームの手のひらに近いほう

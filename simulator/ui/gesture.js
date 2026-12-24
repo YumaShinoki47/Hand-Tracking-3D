@@ -25,7 +25,6 @@ const THUMB_EXTEND_TIP_VS_IP_WRIST = 1.03;
 export const HISTORY_SIZE = 3;
 
 const FINGERS = { index: [8, 6, 5], middle: [12, 10, 9], ring: [16, 14, 13], pinky: [20, 18, 17] };
-const PALM = [0, 5, 9, 13, 17];
 
 const d3 = (a, b) => Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
 
@@ -58,20 +57,12 @@ export function classify(states) {
   return GESTURE.NONE;
 }
 
-/** 親指の先と手のひら中心の距離［mm、worldLandmarks］。ピペットの「吸う」（大きい＝伸びている） */
-export function thumbExtentMm(w) {
-  const c = { x: 0, y: 0, z: 0 };
-  for (const i of PALM) { c.x += w[i].x / 5; c.y += w[i].y / 5; c.z += w[i].z / 5; }
-  return d3(w[4], c);
-}
-
-/** 親指 IP 関節の曲がりの cos。1 がまっすぐ、小さいほど強く曲がる。ピペットの「出す」 */
-export function thumbBendCos(w) {
-  const a = w[2], b = w[3], c = w[4];
-  const v1 = [b.x - a.x, b.y - a.y, b.z - a.z], v2 = [c.x - b.x, c.y - b.y, c.z - b.z];
-  const l1 = Math.hypot(...v1), l2 = Math.hypot(...v2);
-  if (l1 < 1e-6 || l2 < 1e-6) return null;
-  return (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (l1 * l2);
+/**
+ * 親指の先（4）から人差し指の第 2 関節（PIP、6）までの距離［mm、worldLandmarks］。ピペットの押し子に使う
+ * （大きい＝親指が上がっている）。しきい値と根拠は ui/pipette.js
+ */
+export function thumbIndexMm(w) {
+  return d3(w[4], w[6]);
 }
 
 export class GestureRecognizer {
@@ -84,7 +75,7 @@ export class GestureRecognizer {
    * 1 フレーム分の手をまとめて判定する。フレームごとに 1 回だけ呼ぶ。
    * このフレームに映っていないラベルの履歴は捨てる（戻ってきたら最初から数える）。
    * @param {Map<string, object>} handsByLabel ラベル → HandFrame（selectHandsByLabel の結果）
-   * @returns {Map<string, {type: string, raw: string, fistSubType: string|null, thumbExtentMm: number|null, thumbBendCos: number|null}>}
+   * @returns {Map<string, {type: string, raw: string, fistSubType: string|null, thumbIndexMm: number|null}>}
    */
   update(handsByLabel) {
     const out = new Map();
@@ -100,7 +91,7 @@ export class GestureRecognizer {
     if (w === null) {
       // worldLandmarks が無いと判定できない。履歴にも NONE を積む（2026-12-22 の実測では null は 0 %）
       this._push(label, GESTURE.NONE);
-      return { type: this._stable(label, GESTURE.NONE), raw: GESTURE.NONE, fistSubType: null, thumbExtentMm: null, thumbBendCos: null };
+      return { type: this._stable(label, GESTURE.NONE), raw: GESTURE.NONE, fistSubType: null, thumbIndexMm: null };
     }
     const st = fingerStates(w);
     const raw = classify(st);
@@ -111,7 +102,7 @@ export class GestureRecognizer {
       fistSubType = (st.index || st.middle || st.ring || st.pinky) ? FIST_SUBTYPE.FULL
         : st.thumb ? FIST_SUBTYPE.THUMB_UP : FIST_SUBTYPE.FULL;
     }
-    return { type, raw, fistSubType, thumbExtentMm: thumbExtentMm(w), thumbBendCos: thumbBendCos(w) };
+    return { type, raw, fistSubType, thumbIndexMm: thumbIndexMm(w) };
   }
 
   _push(label, type) {

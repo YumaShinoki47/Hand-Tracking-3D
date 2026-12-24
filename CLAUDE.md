@@ -65,6 +65,8 @@ pip install -r requirements.txt
 
 `environments/env-*` も同様に `python -m http.server` で動く。
 
+**404 になったら、同じポートで古いサーバが残っていないか見る。** Windows は同じポートを複数のプロセスが掴めるので、2 つ目の `http.server` も黙って起動し、古いほう（別のフォルダを配っている）が応答する。2026-12-24 に、12/21 の `spike/fps` 用のサーバが残っていて 404 になった。`netstat -ano | findstr :8080` で確かめる。
+
 ## 各ディレクトリの詳細
 
 根には書かない。それぞれの CLAUDE.md を見ること。

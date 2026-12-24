@@ -17,6 +17,7 @@ h1 { font-size: 17px; margin: 0; color: var(--mute); font-weight: normal; }
 #instruction { font-size: 22px; font-weight: bold; margin: 6px 0 0; line-height: 1.5; color: var(--accent); min-height: 3em; }
 #instruction.error { color: var(--bad); }
 #warning { color: var(--bad); margin: 0; min-height: 1.2em; font-size: 14px; }
+#alert { margin: 0; padding: 10px 12px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); font-size: 14px; line-height: 1.5; }
 #steps { margin: 4px 0; padding-left: 1.6em; line-height: 1.9; font-size: 15px; color: var(--mute); }
 #steps li.current { color: var(--ink); font-weight: bold; }
 #steps li.done { text-decoration: line-through; opacity: 0.6; }

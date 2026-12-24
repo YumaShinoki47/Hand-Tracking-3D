@@ -24,7 +24,7 @@ const ema = (prev, cur) => (prev ? prev.map((v, i) => DISPLAY_ALPHA * cur[i] + (
 export class Renderer {
   /**
    * @param {HTMLCanvasElement} canvas 映像に重ねるキャンバス
-   * @param {object} panel 横の欄の要素 { steps, instruction, warning, status }
+   * @param {object} panel 横の欄の要素 { steps, instruction, warning, alert, status }
    * @param {object} scene ui/scene.js の buildScene の結果
    */
   constructor(canvas, panel, scene) {
@@ -96,7 +96,8 @@ export class Renderer {
    * 1 フレームを描く。
    * @param {object} v
    *   hands：[{ hf, selected: boolean, gesture: object|null, hover: string|null }]
-   *   ws：Workspace、step：deriveStep の結果、done：1 周を終えたか、status：状態表示の配列
+   *   ws：Workspace、step：deriveStep の結果、done：1 周を終えたか、status：状態表示の配列、
+   *   alert：止まったことなどの警告（空文字なら出さない）
    */
   draw(v) {
     const c = this.ctx;
@@ -205,7 +206,7 @@ export class Renderer {
       c.strokeStyle = COLOR.liquid; c.lineWidth = 7 * this.k;
       c.beginPath(); c.moveTo(tx, ty); c.lineTo(tx + (gx - tx) * frac * 0.85, ty + (gy - ty) * frac * 0.85); c.stroke();
     }
-    c.strokeStyle = p.mode === 'suck' ? COLOR.suck : p.mode === 'dispense' ? COLOR.dispense : '#59606B';
+    c.strokeStyle = p.flow === 'suck' ? COLOR.suck : p.flow === 'dispense' ? COLOR.dispense : '#59606B';
     c.lineWidth = 2.5 * this.k;
     c.beginPath(); c.moveTo(gx, gy); c.lineTo(tx, ty); c.stroke();
     // 押し子（握る位置）と先端
@@ -213,7 +214,12 @@ export class Renderer {
     c.beginPath(); c.arc(gx, gy, 9 * this.k, 0, 2 * Math.PI); c.fill();
     c.fillStyle = p.tipOver ? '#FFD54A' : '#fff';
     c.beginPath(); c.arc(tx, ty, 4.5 * this.k, 0, 2 * Math.PI); c.fill();
-    if (p.heldBy && p.mode) this._text(p.mode === 'suck' ? '吸う' : '出す', [gx, gy - 22 * this.k], { size: 13, bold: true, color: p.mode === 'suck' ? '#9fd0ff' : '#ffc27a' });
+    // 押し子の状態（親指が上＝離している、下＝押している）と、液が動いていればその向き
+    if (p.heldBy && p.plunger) {
+      const label = p.flow === 'suck' ? '吸っている' : p.flow === 'dispense' ? '出している' : p.plunger === 'up' ? '押し子：離す' : '押し子：押す';
+      const color = p.flow === 'suck' ? '#9fd0ff' : p.flow === 'dispense' ? '#ffc27a' : 'rgba(255,255,255,0.8)';
+      this._text(label, [gx, gy - 22 * this.k], { size: p.flow ? 13 : 11, bold: !!p.flow, color });
+    }
   }
 
   _drawZones(ws) {
@@ -313,6 +319,10 @@ export class Renderer {
       this.panel.instruction.textContent = done ? text : `${step.step === 'error' ? '' : `工程 ${step.step}：`}${text}`;
       this.panel.instruction.className = step.step === 'error' ? 'error' : '';
       this.panel.warning.textContent = step.unexpected && step.step !== 'error' ? '手順から外れています（記録には残ります）。上の指示に従って続けてください' : '';
+    }
+    if (this.panel.alert.textContent !== v.alert) {
+      this.panel.alert.textContent = v.alert;
+      this.panel.alert.hidden = !v.alert;
     }
     this.panel.status.innerHTML = v.status.map(([k, val, bad]) => `<div class="${bad ? 'bad' : ''}"><span>${k}</span><b>${val}</b></div>`).join('');
   }

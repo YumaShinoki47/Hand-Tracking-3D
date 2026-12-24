@@ -19,7 +19,7 @@
 
 import { GESTURE } from './gesture.js';
 import { inZone, zoneDistance } from './scene.js';
-import { PlungerFilter, transfer, CAPACITY, EPS } from './pipette.js';
+import { Plunger, transfer, CAPACITY, EPS } from './pipette.js';
 
 /** 容器 A の最初の液量。B は 0。総量 CAPACITY を保つ */
 export const INITIAL_LIQUID = { A: CAPACITY, B: 0 };
@@ -29,7 +29,7 @@ export class Workspace {
   constructor(scene) {
     this.scene = scene;
     this.W = scene.width; this.H = scene.height;
-    this.plunger = new PlungerFilter();
+    this.plunger = new Plunger();
     this.reset();
   }
 
@@ -41,14 +41,14 @@ export class Workspace {
       this.liquid[c.id] = INITIAL_LIQUID[c.id] ?? 0;
     }
     const g = this.scene.pipette.rest.grip;
-    this.pipette = { heldBy: null, x: g[0], y: g[1], atRest: true, liquid: 0, mode: null, tipOver: null };
+    this.pipette = { heldBy: null, x: g[0], y: g[1], atRest: true, liquid: 0, plunger: null, flow: null, tipOver: null };
     this.held = new Map();      // ラベル → { kind: 'lid', id } | { kind: 'pipette' }
     this.plunger.reset();
   }
 
   /**
    * 1 フレーム分進める。
-   * @param {Map<string, {type: string, fistSubType: string|null, thumbExtentMm: number|null, thumbBendCos: number|null}>} gestures ラベル → 判定
+   * @param {Map<string, {type: string, fistSubType: string|null, thumbIndexMm: number|null}>} gestures ラベル → 判定
    * @param {Map<string, number[]>} palms ラベル → 手のひら中心 [x, y]（正規化座標、鏡像化しない）。映っている手だけ
    * @param {number} dt 前のフレームからの秒数（液の流量に使う）
    * @returns {{label: string, action: 'grab'|'release', object: string, to?: string}[]} このフレームの出来事
@@ -106,8 +106,8 @@ export class Workspace {
   _grab(label, object, palm) {
     if (object === 'pipette') {
       this.held.set(label, { kind: 'pipette' });
-      Object.assign(this.pipette, { heldBy: label, atRest: false });
       this.plunger.reset();
+      Object.assign(this.pipette, { heldBy: label, atRest: false, plunger: this.plunger.state });
     } else {
       const id = object.slice(3);
       this.held.set(label, { kind: 'lid', id });
@@ -129,7 +129,7 @@ export class Workspace {
       const r = sc.pipette.rest;
       const atRest = inZone(palm, r.grab, this.W, this.H);
       const pos = atRest ? r.grip : palm;
-      Object.assign(this.pipette, { heldBy: null, atRest, x: pos[0], y: pos[1], mode: null, tipOver: null });
+      Object.assign(this.pipette, { heldBy: null, atRest, x: pos[0], y: pos[1], plunger: null, flow: null, tipOver: null });
       this.plunger.reset();
       return { label, action: 'release', object: 'pipette', to: atRest ? 'rest' : 'free' };
     }
@@ -157,19 +157,19 @@ export class Workspace {
 
   _pipetteStep(gestures, palms, dt) {
     const p = this.pipette;
-    p.mode = null; p.tipOver = null;
-    if (p.heldBy === null || !palms.has(p.heldBy)) return;
+    p.flow = null; p.tipOver = null;
+    if (p.heldBy === null) { p.plunger = null; return; }
+    if (!palms.has(p.heldBy)) return;      // 持っている手が見えない間は押し子の状態を保ち、液も動かさない
     const g = gestures.get(p.heldBy);
-    const mode = this.plunger.update(g.thumbExtentMm, g.thumbBendCos);
-    p.mode = mode;
+    p.plunger = this.plunger.update(g.thumbIndexMm);
     const tip = this.pipetteTip();
     const c = this.scene.containers.find(k => inZone(tip, k.tip, this.W, this.H));
     if (!c) return;
     p.tipOver = c.id;
     // 押し子は持っている間（グー）だけ効く。蓋が載っている容器には届かない
-    if (g.type !== GESTURE.FIST || mode === null || this.lids[c.id].placement === 'on') return;
+    if (g.type !== GESTURE.FIST || this.lids[c.id].placement === 'on') return;
     const box = { liquid: this.liquid[c.id] };
-    transfer(p, box, mode, dt);
+    p.flow = transfer(p, box, p.plunger, dt);
     this.liquid[c.id] = box.liquid;
   }
 

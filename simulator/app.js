@@ -18,6 +18,7 @@ import { Workspace } from './ui/objects.js';
 import { deriveStep } from './ui/protocol.js';
 import { CAPACITY } from './ui/pipette.js';
 import { Renderer } from './ui/render.js';
+import { Diagnostics } from './diag.js';
 
 const CONFIG = {
   /** 較正したカメラ（A1）。ラベルで選ぶ。収録中は D405 もカメラとして見えるため */
@@ -38,6 +39,10 @@ const CONFIG = {
   minBrightness: 50,
   /** 実効 fps を測る窓［秒］ */
   fpsWindowS: 2,
+  /** フレームの間がこれを超えたら「止まった」とみなす［ms］。通常は 32〜48 ms、MediaPipe が間に合わず飛ばしても 80 ms 程度 */
+  stallMs: 250,
+  /** 止まったことの警告を出しておく時間［ms］ */
+  stallAlertMs: 10000,
 };
 
 const $ = id => document.getElementById(id);
@@ -104,11 +109,13 @@ async function main() {
   const gestures = new GestureRecognizer();
   const ws = new Workspace(scene);
   const renderer = new Renderer($('overlay'), {
-    steps: $('steps'), instruction: $('instruction'), warning: $('warning'), status: $('status'),
+    steps: $('steps'), instruction: $('instruction'), warning: $('warning'), alert: $('alert'), status: $('status'),
   }, scene);
   renderer.resize();
+  const diag = new Diagnostics();
   window.addEventListener('resize', () => renderer.resize());
   window.addEventListener('keydown', e => {
+    if (diag.key(e.key)) return;
     if (e.key === 'r' || e.key === 'R') { ws.reset(); gestures.reset(); }
     if (e.key === 'l' || e.key === 'L') renderer.showLandmarks = !renderer.showLandmarks;
     if (e.key === 'z' || e.key === 'Z') renderer.showZones = !renderer.showZones;
@@ -118,7 +125,14 @@ async function main() {
     phase: 'warmup', t0Media: null, warmupTimes: [], warmupFps: null, recentTimes: [],
     luma: null, lumaAt: -Infinity, lastTs: -1, prevMedia: null, prevPalms: new Map(),
     detectErrors: 0, rejected: 0, unexpectedEntries: 0, wasUnexpected: false,
+    // 止まり：フレームの間が stallMs を超えた回。ページが隠れる（ほかのウィンドウが Chrome を覆う、最小化する）と
+    // Chrome は映像のコールバックを止め、その間の HandFrame は丸ごと欠ける（2026-12-24、3〜7.6 秒の空白が 4 回）。
+    // 収録モードでは meta.json に残す
+    prevMediaAll: null, stalls: [], hiddenCount: 0, hiddenSinceLastFrame: false, alert: null,
   };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { s.hiddenCount += 1; s.hiddenSinceLastFrame = true; }
+  });
 
   function status() {
     const fps = fpsOf(s.recentTimes);
@@ -134,6 +148,9 @@ async function main() {
       ['カメラ', cam.label, false],
       ['想定外の状態に入った回数', String(s.unexpectedEntries), s.unexpectedEntries > 0],
       ['検出の失敗 / 捨てた手', `${s.detectErrors} / ${s.rejected}`, s.detectErrors + s.rejected > 0],
+      ['止まった回数（合計）', `${s.stalls.length} 回（${(s.stalls.reduce((a, x) => a + x.gapMs, 0) / 1000).toFixed(1)} 秒）`, s.stalls.length > 0],
+      ['ページが隠れた回数', String(s.hiddenCount), s.hiddenCount > 0],
+      ...diag.statusRows(),
     ];
   }
 
@@ -149,13 +166,27 @@ async function main() {
     s.recentTimes.push(mediaTime);
     while (s.recentTimes.length > 2 && mediaTime - s.recentTimes[0] > CONFIG.fpsWindowS) s.recentTimes.shift();
     if (perfNow - s.lumaAt > 1000) { s.luma = brightness(); s.lumaAt = perfNow; }
+    if (s.prevMediaAll !== null && (mediaTime - s.prevMediaAll) * 1000 > CONFIG.stallMs) {
+      const gapMs = (mediaTime - s.prevMediaAll) * 1000;
+      s.stalls.push({ atEpochMs: performance.timeOrigin + perfNow, gapMs, hidden: s.hiddenSinceLastFrame, phase: s.phase });
+      s.alert = {
+        until: perfNow + CONFIG.stallAlertMs,
+        text: `${(gapMs / 1000).toFixed(1)} 秒間、映像の処理が止まっていました`
+          + (s.hiddenSinceLastFrame ? '（ページが隠れていました）' : '')
+          + '。Chrome をほかのウィンドウで覆わず、前面に出したままにしてください',
+      };
+    }
+    s.prevMediaAll = mediaTime;
+    s.hiddenSinceLastFrame = false;
 
     // MediaPipe は単調に増える時刻を要求する（この値は記録しない）
     let ts = Math.round(perfNow);
     if (ts <= s.lastTs) ts = s.lastTs + 1;
     s.lastTs = ts;
     let result = null;
+    const tDetect = performance.now();
     try { result = landmarker.detectForVideo(video, ts); } catch (e) { s.detectErrors += 1; }
+    const detectMs = performance.now() - tDetect;
 
     if (s.phase === 'warmup') {
       if (s.t0Media === null) s.t0Media = mediaTime;
@@ -201,6 +232,7 @@ async function main() {
 
     // 層 7：描画
     const selected = new Set(byLabel.values());
+    const tDraw = performance.now();
     renderer.draw({
       hands: frames.map(hf => ({
         hf, selected: selected.has(hf),
@@ -208,7 +240,10 @@ async function main() {
         hover: selected.has(hf) && !ws.held.has(hf.handedness) ? ws.grabTarget(palms.get(hf.handedness)) : null,
       })),
       ws, step, done, status: status(),
+      alert: s.alert && perfNow < s.alert.until ? s.alert.text : '',
     });
+    const tEnd = performance.now();
+    diag.frame({ perf: perfNow, md, detectMs, drawMs: tEnd - tDraw, frameMs: tEnd - perfNow, byLabel, gestures: g, ws });
   }
 
   video.requestVideoFrameCallback(onFrame);

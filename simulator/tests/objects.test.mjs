@@ -7,7 +7,7 @@ import { intrinsicsFromCalib } from '../core/handFrame.js';
 import { buildScene } from '../ui/scene.js';
 import { Workspace } from '../ui/objects.js';
 import { GESTURE, FIST_SUBTYPE } from '../ui/gesture.js';
-import { CAPACITY, PlungerFilter, transfer } from '../ui/pipette.js';
+import { CAPACITY, Plunger, transfer } from '../ui/pipette.js';
 import { deriveStep } from '../ui/protocol.js';
 
 const K = intrinsicsFromCalib(JSON.parse(readFileSync(new URL('../../calib/webcam_intrinsics.json', import.meta.url))));
@@ -17,11 +17,12 @@ const A = sc.containers.find(c => c.id === 'A'), B = sc.containers.find(c => c.i
 const DT = 1 / 30;
 
 const G = {
-  fist: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbExtentMm: 30, thumbBendCos: 0.95 },
-  suck: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.THUMB_UP, thumbExtentMm: 100, thumbBendCos: 0.99 },
-  press: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbExtentMm: 35, thumbBendCos: 0.2 },
-  open: { type: GESTURE.OPEN, fistSubType: null, thumbExtentMm: 100, thumbBendCos: 0.99 },
-  none: { type: GESTURE.NONE, fistSubType: null, thumbExtentMm: 60, thumbBendCos: 0.9 },
+  // 親指の値は 2026-12-24 の実測の典型（立てる 50〜65 mm、握る 27 mm 以下）
+  fist: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 20 },
+  up: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.THUMB_UP, thumbIndexMm: 60 },
+  mid: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 38 },
+  open: { type: GESTURE.OPEN, fistSubType: null, thumbIndexMm: 70 },
+  none: { type: GESTURE.NONE, fistSubType: null, thumbIndexMm: 40 },
 };
 /** 手のひらをどこに置けば、ピペットの先がその点に来るか（右手） */
 const palmForTip = (p, label = 'Right') => {
@@ -53,18 +54,23 @@ const stepOf = ws => { const d = deriveStep(ws.protocolInput()); return `${d.ste
   check('蓋 A は置き場所に置かれた', ws.lids.A.placement === 'placed' && ws.lids.A.atRest);
   step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] });        // 2 ピペットを取る
   trail.push(stepOf(ws));
-  step(ws, { Right: [palmForTip(A.tip.center), G.suck] }, 120);      //   A から吸う（4 秒）
+  step(ws, { Right: [palmForTip(A.tip.center), G.fist] }, 5);         //   握ったまま先を A へ（空なので何も出ない）
+  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 120);        //   親指を立てて A から吸う（4 秒）
   check('A から吸い切った（3 秒で満タン）', near(ws.pipette.liquid, CAPACITY, 1e-9) && near(ws.liquid.A, 0, 1e-9), `ピペット ${ws.pipette.liquid.toFixed(2)}`);
   check('液の総量は保たれる', near(total(), CAPACITY, 1e-9));
   trail.push(stepOf(ws));
-  step(ws, { Left: [rest.A.grab.center, G.fist], Right: [palmForTip(A.tip.center), G.fist] });   // 3 蓋 A を取る
+  const away = [0.5, 0.3];                                           //   親指を立てたまま A から離れ、そこで握る
+  step(ws, { Right: [away, G.up] });
+  step(ws, { Right: [away, G.fist] }, 5);
+  check('容器の外で親指を下げても液は出ない（こぼさない）', near(ws.pipette.liquid, CAPACITY, 1e-9) && ws.pipette.plunger === 'down');
+  step(ws, { Left: [rest.A.grab.center, G.fist], Right: [away, G.fist] });   // 3 蓋 A を取る
   check('蓋 A の置き場所で掴むと蓋 A を取る（容器 B の蓋ではない）', ws.lids.A.placement === 'held' && ws.lids.B.placement === 'on');
-  step(ws, { Left: [A.grab.center, G.open], Right: [palmForTip(A.tip.center), G.fist] });        //   A に載せる
+  step(ws, { Left: [A.grab.center, G.open], Right: [away, G.fist] });        //   A に載せる
   trail.push(stepOf(ws));
-  step(ws, { Left: [B.grab.center, G.fist], Right: [palmForTip(A.tip.center), G.fist] });        // 4 蓋 B を取る
-  step(ws, { Left: [rest.B.grab.center, G.open], Right: [palmForTip(A.tip.center), G.fist] });
+  step(ws, { Left: [B.grab.center, G.fist], Right: [away, G.fist] });        // 4 蓋 B を取る
+  step(ws, { Left: [rest.B.grab.center, G.open], Right: [away, G.fist] });
   trail.push(stepOf(ws));
-  step(ws, { Right: [palmForTip(B.tip.center), G.press] }, 120);     // 5 B へ出す
+  step(ws, { Right: [palmForTip(B.tip.center), G.fist] }, 120);      // 5 握ったまま B の上へ → 出す
   check('B へ出し切った', near(ws.pipette.liquid, 0, 1e-9) && near(ws.liquid.B, CAPACITY, 1e-9) && ws.pipette.tipOver === 'B');
   check('液の総量は保たれる（出した後）', near(total(), CAPACITY, 1e-9));
   trail.push(stepOf(ws));
@@ -82,7 +88,7 @@ const stepOf = ws => { const d = deriveStep(ws.protocolInput()); return `${d.ste
 {
   const ws = new Workspace(sc);
   step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] });
-  step(ws, { Right: [palmForTip(A.tip.center), G.suck] }, 60);
+  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 60);
   check('蓋が載っている容器からは吸えない', ws.pipette.liquid === 0 && ws.liquid.A === CAPACITY && ws.pipette.tipOver === 'A');
   check('A を開ける前にピペットを取ると想定外', deriveStep(ws.protocolInput()).unexpected);
 }
@@ -126,17 +132,30 @@ const stepOf = ws => { const d = deriveStep(ws.protocolInput()); return `${d.ste
 
 // ---------------------------------------------------------------- 押し子と液
 {
-  const f = new PlungerFilter();
-  const modes = [100, 100, 100].map(e => f.update(e, 0.99));
-  check('押し子：親指を伸ばし続けると吸う', modes[2] === 'suck');
-  f.reset();
-  check('押し子：1 フレームだけ伸びても EMA で吸わない', f.update(40, 0.9) === null && f.update(110, 0.9) === null);
+  const pl = new Plunger();
+  check('押し子：掴んだ直後は押している（グー）', pl.state === 'down');
+  check('押し子：親指が 42 mm を超えたら離す', pl.update(43) === 'up');
+  check('押し子：35〜42 mm の間は前の状態を保つ（離したまま）', pl.update(38) === 'up' && pl.update(36) === 'up');
+  check('押し子：35 mm を下回ったら押す', pl.update(34) === 'down');
+  check('押し子：35〜42 mm の間は前の状態を保つ（押したまま）', pl.update(41) === 'down');
+  check('押し子：値が無ければ状態を保つ', pl.update(null) === 'down');
   const p = { liquid: 90 }, c = { liquid: 50 };
-  transfer(p, c, 'suck', 1.0);
-  check('吸う量は満タンまで', p.liquid === CAPACITY && c.liquid === 40);
+  check('吸う量は満タンまで', transfer(p, c, 'up', 1.0) === 'suck' && p.liquid === CAPACITY && c.liquid === 40);
+  check('満タンなら吸わない', transfer(p, c, 'up', 1.0) === null && c.liquid === 40);
   const p2 = { liquid: 5 }, c2 = { liquid: 0 };
-  transfer(p2, c2, 'dispense', 1.0);
-  check('出す量は入っている分まで', p2.liquid === 0 && c2.liquid === 5);
+  check('出す量は入っている分まで', transfer(p2, c2, 'down', 1.0) === 'dispense' && p2.liquid === 0 && c2.liquid === 5);
+}
+{
+  // 本物のピペットと同じく、吸った容器の上で親指を下げれば戻る
+  const ws = new Workspace(sc);
+  step(ws, { Left: [A.grab.center, G.fist] });
+  step(ws, { Left: [sc.lidRests.A.grab.center, G.open] });
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] });
+  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 120);
+  step(ws, { Right: [palmForTip(A.tip.center), G.fist] }, 120);
+  check('吸った容器 A の上で親指を下げると A に戻る', near(ws.pipette.liquid, 0, 1e-9) && near(ws.liquid.A, CAPACITY, 1e-9));
+  step(ws, { Right: [palmForTip(A.tip.center), G.mid] }, 30);
+  check('しきい値の間の値では吸わない（押している状態を保つ）', ws.pipette.liquid === 0 && ws.pipette.plunger === 'down');
 }
 
 finish('objects');
