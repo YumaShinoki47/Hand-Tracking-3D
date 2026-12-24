@@ -4,17 +4,17 @@
 両実装がテストベクタを通すことは pipeline/core/tests/run_vectors.py と
 simulator/core/tests/run_vectors.mjs で確かめる。
 """
-from .contamination import ContaminationCounter, inside_landmarks
+from .contamination import LID_COVER_RADIUS_MM, ContaminationCounter, inside_landmarks, lid_closed, lid_position_3d
 from .geometry import (POPULATION_HAND_LENGTH_MM, SEX_HAND_LENGTH_MM, geometric_wrist_depth, hand_length_mp,
                        mean_hand_pose, palm_center_2d, palm_center_3d, positions_3d, z_pnp)
 from .handframe import HandFrameError, validate_depth_estimate, validate_hand_frame
-from .model_input import model_input, normalized_landmarks
+from .model_input import model_input, normalized_landmarks, undistort_point
 from .sqpnp import solve_sqpnp
 
 __all__ = [
-    'ContaminationCounter', 'inside_landmarks',
+    'LID_COVER_RADIUS_MM', 'ContaminationCounter', 'inside_landmarks', 'lid_closed', 'lid_position_3d',
     'POPULATION_HAND_LENGTH_MM', 'SEX_HAND_LENGTH_MM', 'geometric_wrist_depth', 'hand_length_mp',
     'mean_hand_pose', 'palm_center_2d', 'palm_center_3d', 'positions_3d', 'z_pnp',
     'HandFrameError', 'validate_depth_estimate', 'validate_hand_frame',
-    'model_input', 'normalized_landmarks', 'solve_sqpnp',
+    'model_input', 'normalized_landmarks', 'undistort_point', 'solve_sqpnp',
 ]

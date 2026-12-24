@@ -1,0 +1,46 @@
+{
+ "id": "024-lid-on-placed",
+ "kind": "lid",
+ "description": "蓋が容器に載っている（on）。手が無くても閉じている",
+ "input": {
+  "lid": {
+   "placement": "on",
+   "heldBy": null,
+   "x": null,
+   "y": null
+  },
+  "hands": [],
+  "container": {
+   "id": "A",
+   "Xc": 0.0,
+   "Yc": 100.0,
+   "Zc": 400.0
+  },
+  "intrinsics": {
+   "fx": 506.9191277014689,
+   "fy": 507.5772789988888,
+   "cx": 324.9458472114221,
+   "cy": 243.14345203532008,
+   "dist": [
+    0.06698478737349671,
+    -0.14798696369343833,
+    0.0007526604963348079,
+    -0.0003553741798322433,
+    0.07892363924907392
+   ]
+  },
+  "width": 640,
+  "height": 480
+ },
+ "expected": {
+  "lidPosition3d": null,
+  "lidClosed": true
+ },
+ "tolerance": {
+  "normalized": 1e-09,
+  "modelInput": 1e-09,
+  "zPnpMm": 1e-05,
+  "positionsMm": 1e-05,
+  "palm2d": 1e-12
+ }
+}

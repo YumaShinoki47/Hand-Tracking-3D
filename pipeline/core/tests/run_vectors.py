@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'pipeline'))
 from core import (ContaminationCounter, HandFrameError, geometric_wrist_depth, hand_length_mp,  # noqa: E402
-                  inside_landmarks, model_input,
+                  inside_landmarks, lid_closed, lid_position_3d, model_input,
                   normalized_landmarks, palm_center_2d, palm_center_3d, positions_3d,
                   validate_depth_estimate, validate_hand_frame, z_pnp)
 
@@ -147,6 +147,20 @@ def run_region(v):
     return {}
 
 
+def run_lid(v):
+    i, e = v['input'], v['expected']
+    errs = schema_errors(i['lid'], {'$ref': '#/$defs/lidState'})
+    errs += schema_errors(dict(i['container'], lid=i['lid']), {'$ref': '#/$defs/containerState'})
+    if errs:
+        raise Mismatch(f'スキーマ：{errs[:3]}')
+    args = (i['intrinsics'], i['width'], i['height'])
+    d = close('lidPosition3d', lid_position_3d(i['lid'], i['hands'], *args), e['lidPosition3d'], v['tolerance']['positionsMm'])
+    got = lid_closed(i['lid'], i['hands'], i['container'], *args)
+    if got is not e['lidClosed']:
+        raise Mismatch(f"lidClosed：期待 {e['lidClosed']}、実際 {got}")
+    return {'lidPosition3d': d}
+
+
 def run_sequence(v):
     c = ContaminationCounter(k=v['params']['k'], lost_timeout_ms=v['params']['lostTimeoutMs'])
     inside, events = [], []
@@ -169,7 +183,7 @@ def main():
     for f in files:
         v = json.loads(f.read_text(encoding='utf-8'))
         try:
-            diffs = {'frame': run_frame, 'region': run_region, 'sequence': run_sequence}[v['kind']](v)
+            diffs = {'frame': run_frame, 'region': run_region, 'lid': run_lid, 'sequence': run_sequence}[v['kind']](v)
             worst = '、'.join(f'{k} {d:.1e}' for k, d in diffs.items() if d > 0)
             print(f"  ok    {v['id']}" + (f'（最大の差：{worst}）' if worst else ''))
         except Exception as e:  # noqa: BLE001  実装が例外を投げた場合も失敗として数える

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { validateHandFrame, validateDepthEstimate, HandFrameError } from '../handFrame.js';
 import { normalizedLandmarks, modelInput } from '../modelInput.js';
 import { zPnp, positions3d, palmCenter2d, palmCenter3d, handLengthMp, geometricWristDepth } from '../geometry.js';
-import { insideLandmarks, ContaminationCounter } from '../contamination.js';
+import { insideLandmarks, lidClosed, lidPosition3d, ContaminationCounter } from '../contamination.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -73,6 +73,14 @@ function runRegion(v) {
   return {};
 }
 
+function runLid(v) {
+  const i = v.input, e = v.expected;
+  const d = close('lidPosition3d', lidPosition3d(i.lid, i.hands, i.intrinsics, i.width, i.height), e.lidPosition3d, v.tolerance.positionsMm);
+  const got = lidClosed(i.lid, i.hands, i.container, i.intrinsics, i.width, i.height);
+  if (got !== e.lidClosed) throw new Mismatch(`lidClosed：期待 ${e.lidClosed}、実際 ${got}`);
+  return { lidPosition3d: d };
+}
+
 function runSequence(v) {
   const c = new ContaminationCounter({ k: v.params.k, lostTimeoutMs: v.params.lostTimeoutMs });
   const inside = [], events = [];
@@ -99,7 +107,7 @@ let failed = 0;
 for (const f of files) {
   const v = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
   try {
-    const diffs = { frame: runFrame, region: runRegion, sequence: runSequence }[v.kind](v);
+    const diffs = { frame: runFrame, region: runRegion, lid: runLid, sequence: runSequence }[v.kind](v);
     const worst = Object.entries(diffs).filter(([, d]) => d > 0).map(([k, d]) => `${k} ${d.toExponential(1)}`).join('、');
     console.log(`  ok    ${v.id}` + (worst ? `（最大の差：${worst}）` : ''));
   } catch (e) {

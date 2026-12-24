@@ -10,6 +10,8 @@
 - **実際の手（雑音あり）**：Z_pnp の期待値は参照実装（pipeline/core/sqpnp.py）で作り、OpenCV の SQPnP と
   突き合わせる（SQPnP の目的関数で OpenCV より悪くないこと）。正規化座標は構成から厳密に分かる
 - **判定の系列**（kind = "sequence"、"region"）：期待値を手で書いた
+- **蓋が開口部を覆っているか**（kind = "lid"）：蓋の中心の 3 次元位置を先に決め、歪みを順方向に掛けて
+  画像上の位置を作る。期待値（3 次元位置と真偽）は決めた位置から閉じた式で出る
 """
 from __future__ import annotations
 
@@ -355,6 +357,72 @@ vectors += [
          {'containerId': 'B', 'startMs': t(1), 'endMs': t(3), 'endReason': 'end'}],
         [{'A': True, 'B': False}] + [{'A': False, 'B': True}] * 3),
 ]
+
+# ---------------------------------------------------------------- lid：持たれた蓋が開口部を覆っているか（第 7.4 節）
+
+CL = {'id': 'A', 'Xc': 0.0, 'Yc': 100.0, 'Zc': 400.0}
+
+
+def palm_hand(label, palm, valid=True):
+    """21 点すべてを同じ位置に置いた手。手のひら中心はその位置そのもの。"""
+    v = [valid] * 21 if isinstance(valid, bool) else valid
+    return {'handedness': label, 'positions': [list(palm)] * 21, 'valid': v}
+
+
+def lid_case(vid, desc, lid, hands, expected_closed, lid3d=None):
+    """lid3d：持たれた蓋の中心の 3 次元位置（その Z は持っている手の手のひら中心の深度）。画像上の位置はここから作る。"""
+    lid = dict(lid)
+    if lid3d is not None:
+        xn, yn = lid3d[0] / lid3d[2], lid3d[1] / lid3d[2]
+        img = landmarks_from_normalized([(xn, yn)])
+        check_undistort(img, [(xn, yn)])
+        lid.update(x=img[0]['x'], y=img[0]['y'])
+    elif lid['placement'] == 'held':
+        lid.update(x=0.5, y=0.5)
+    expected_pos = None if (lid3d is None or expected_closed is None) else [float(c) for c in lid3d]
+    return {'id': vid, 'kind': 'lid', 'description': desc,
+            'input': {'lid': lid, 'hands': hands, 'container': CL, 'intrinsics': INTR, 'width': W, 'height': H},
+            'expected': {'lidPosition3d': expected_pos, 'lidClosed': expected_closed}, 'tolerance': TOL}
+
+
+HELD_L = {'placement': 'held', 'heldBy': 'Left'}
+vectors += [
+    lid_case('024-lid-on-placed', '蓋が容器に載っている（on）。手が無くても閉じている',
+             {'placement': 'on', 'heldBy': None, 'x': None, 'y': None}, [], True),
+    lid_case('025-lid-placed', '蓋が置き場所にある（placed）。手が開口部の真上にあっても開いている',
+             {'placement': 'placed', 'heldBy': None, 'x': None, 'y': None}, [palm_hand('Left', [0.0, 30.0, 400.0])], False),
+    lid_case('026-lid-held-over', '持った蓋の中心が軸から水平に 20 mm（覆っている）。手のひら中心は軸から 80 mm で円柱の外。'
+             '判定に使うのは手ではなく蓋の位置',
+             HELD_L, [palm_hand('Left', [-80.0, 30.0, 400.0])], True, lid3d=[20.0, 30.0, 400.0]),
+    lid_case('027-lid-held-beside', '持った蓋の中心が軸から水平に 60 mm（覆っていない）。手のひら中心は開口部の真上',
+             HELD_L, [palm_hand('Left', [0.0, 30.0, 400.0])], False, lid3d=[60.0, 30.0, 400.0]),
+    lid_case('028-lid-2d-overlap-other-depth', '画像上では蓋が開口部の真上（400 mm の軸上の点と同じ画素）にあるが、持っている手は 300 mm。'
+             '蓋は 100 mm 手前にあり覆っていない。2 次元の重なりで判定すると誤って閉じていることになる',
+             HELD_L, [palm_hand('Left', [0.0, 0.0, 300.0])], False, lid3d=[0.0, 0.0, 300.0]),
+    lid_case('029-lid-below-opening', '蓋の中心が軸上だが開口部より 20 mm 下（+Y が下）。覆っていない',
+             HELD_L, [palm_hand('Left', [0.0, 120.0, 400.0])], False, lid3d=[0.0, 120.0, 400.0]),
+    lid_case('030-lid-near-edge', '蓋の中心が軸から水平に 44 mm（内側）',
+             HELD_L, [palm_hand('Left', [44.0, 30.0, 400.0])], True, lid3d=[44.0, 30.0, 400.0]),
+    lid_case('031-lid-past-edge', '蓋の中心が軸から水平に 46 mm（外側）',
+             HELD_L, [palm_hand('Left', [46.0, 30.0, 400.0])], False, lid3d=[46.0, 30.0, 400.0]),
+    lid_case('032-lid-holder-absent', '蓋を持っているのは左手だが、そのフレームに左手が無い。分からない（null）',
+             HELD_L, [palm_hand('Right', [0.0, 30.0, 400.0])], None, lid3d=[0.0, 30.0, 400.0]),
+    lid_case('033-lid-holder-palm-invalid', '左手はあるが、手のひら中心の 5 点のうち 1 つ（ランドマーク 13）の深度が無効。分からない（null）',
+             HELD_L, [palm_hand('Left', [0.0, 30.0, 400.0], valid=[i != 13 for i in range(21)])], None, lid3d=[0.0, 30.0, 400.0]),
+    lid_case('034-lid-two-holders', '左手のラベルが 2 つ出た（取り違え）。手のひら中心が蓋の位置に画像上で近い手（2 つ目、400 mm）を採る。'
+             '1 つ目（450 mm、画像上で遠い）を採ると、蓋は 450 mm になり覆っていないことになる',
+             HELD_L, [palm_hand('Left', [-150.0, 30.0, 450.0]), palm_hand('Left', [10.0, 30.0, 400.0])], True, lid3d=[0.0, 30.0, 400.0]),
+]
+
+vectors.append(
+    seq('035-lid-unknown-holds', '蓋の状態が分からない（null）フレームは直前の値を保つ。閉 → 不明（閉のまま、侵入なし）→ 開（侵入が始まる）→ 不明（開のまま続く）'
+        '→ 閉（lid で終える）→ 不明。容器 B は最初から不明で、閉じているとみなす（手が B に入っても数えない）',
+        [[hand(R_, IN_A)], [hand(R_, IN_A)], [hand(R_, IN_A)], [hand(R_, IN_A)], [hand(R_, IN_A)], [hand(R_, IN_B)]],
+        [{'containerId': 'A', 'startMs': t(2), 'endMs': t(4), 'endReason': 'lid'}],
+        [{'A': False, 'B': False}, {'A': False, 'B': False}, {'A': True, 'B': False}, {'A': True, 'B': False},
+         {'A': False, 'B': False}, {'A': False, 'B': False}],
+        lids=[{'A': True, 'B': None}, {'A': None, 'B': None}, {'A': False, 'B': None}, {'A': None, 'B': None},
+              {'A': True, 'B': None}, {'A': None, 'B': None}]))
 
 # ---------------------------------------------------------------- 書き出し
 

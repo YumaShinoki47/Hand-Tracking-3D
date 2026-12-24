@@ -27,7 +27,7 @@
              app.js                 ループのみ。各層を順に呼ぶ
 ```
 
-実装済み（2026-12-23）：`handFrame.js`（検証のみ。MediaPipe の結果から組み立てる部分は収録モードと一緒に作る）、`modelInput.js`、`geometry.js`、`sqpnp.js`、`contamination.js`。**変えたら `node simulator/core/tests/run_vectors.mjs`（リポジトリの根で、依存なし）を通す。** Python 側と同じテストベクタ（`spec/vectors/`）を使う。`core/` の `.js` は ES Modules で、Node からもそのまま読める。
+実装済み（2026-12-23、蓋の規則は 2026-12-24）：`handFrame.js`（検証のみ。MediaPipe の結果から組み立てる部分は収録モードと一緒に作る）、`modelInput.js`、`geometry.js`、`sqpnp.js`、`contamination.js`（持たれた蓋が開口部を覆っているかの 3 次元の判定 `lidClosed` を含む。`spec/handframe.md` 第 7.4 節）。**変えたら `node simulator/core/tests/run_vectors.mjs`（リポジトリの根で、依存なし）を通す。** Python 側と同じテストベクタ（`spec/vectors/`）を使う。`core/` の `.js` は ES Modules で、Node からもそのまま読める。
 
 ## 規律
 
@@ -99,7 +99,7 @@ env-4 は 1 フレームに最大 3 回呼んでいた（`processHands`、把持
 | 出力 | 内容 |
 |---|---|
 | `handframes.jsonl` | `HandFrame` を 1 行 1 フレーム。形式は `spec/handframe.md` 第 9.1 節 |
-| `state.jsonl` | シミュレータの状態。容器の位置（カメラ座標 mm）、各容器の蓋の開閉、工程、把持の状態。**きっかけになった映像フレームの `timestampMs`** を付ける |
+| `state.jsonl` | シミュレータの状態。映像フレーム 1 つにつき 1 行、`timestampMs` はそのフレームの `HandFrame` と同じ。`containers`（容器の位置と蓋の置かれ方・持っている手・蓋の画像上の位置）の形式は `spec/handframe.md` 第 9.4 節。ほかに把持の状態、工程。**生の状態を書き、判定の結果（蓋が覆っているか、侵入の有無）は書かない。** 正解は事後に D405 の深度から計算するため |
 | `frame_times.csv` | **時刻の診断列。** 映像フレーム 1 つにつき 1 行（手が映っていないフレームも書く）：`timestampMs`、`mediaTime`［ms］、返却時刻（エポックミリ秒）、`captureTime`、`receiveTime`、`presentedFrames` |
 | `session.webm` | 確認用の動画（MediaRecorder） |
 | `meta.json` | 被験者 ID、解像度、内部パラメータ、容器の配置、開始・終了時刻、**時刻の定数 `C`**、ウォームアップの実効 fps |

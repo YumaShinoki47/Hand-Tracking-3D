@@ -85,6 +85,46 @@
         "valid": { "type": "array", "items": { "type": "boolean" }, "minItems": 21, "maxItems": 21 }
       },
       "additionalProperties": false
+    },
+    "containerState": {
+      "description": "state.jsonl の containers の要素（spec/handframe.md 第 9.4 節）。座標は内蔵カメラの座標系、mm",
+      "type": "object",
+      "required": ["id", "Xc", "Yc", "Zc", "lid"],
+      "properties": {
+        "id": { "type": "string" },
+        "Xc": { "type": "number" },
+        "Yc": { "type": "number" },
+        "Zc": { "type": "number", "exclusiveMinimum": 0 },
+        "lid": { "$ref": "#/$defs/lidState" }
+      },
+      "additionalProperties": false
+    },
+    "lidState": {
+      "description": "蓋の状態（spec/handframe.md 第 7.4 節・第 9.4 節）。x, y は蓋の中心の画像上の位置で、landmarks と同じ規約（0〜1、鏡像化しない）。持っているときだけ heldBy と位置が必須",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["placement", "heldBy", "x", "y"],
+          "properties": {
+            "placement": { "enum": ["held"] },
+            "heldBy": { "enum": ["Left", "Right"] },
+            "x": { "type": "number" },
+            "y": { "type": "number" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["placement", "heldBy", "x", "y"],
+          "properties": {
+            "placement": { "enum": ["on", "placed"] },
+            "heldBy": { "type": "null" },
+            "x": { "oneOf": [{ "type": "null" }, { "type": "number" }] },
+            "y": { "oneOf": [{ "type": "null" }, { "type": "number" }] }
+          },
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }
