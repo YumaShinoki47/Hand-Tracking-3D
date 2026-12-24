@@ -39,7 +39,9 @@ def load():
     cal = json.loads((ROOT / 'calib' / 'webcam_intrinsics.json').read_text(encoding='utf-8'))
     K = cal['K']
     cam = {'fx': K[0][0], 'fy': K[1][1], 'cx': K[0][2], 'cy': K[1][2], 'W': cal['image_width'], 'H': cal['image_height']}
-    return layout, cam, hashlib.sha256(raw).hexdigest()[:12]
+    # 改行を LF に揃えてから計算する。git の autocrlf で CRLF になってもシートのハッシュと一致させるため
+    # （シミュレータの simulator/ui/scene.js の layoutHash と同じ規則）
+    return layout, cam, hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()[:12]
 
 
 def tip_offset_x(layout, z):
@@ -107,6 +109,10 @@ def check(layout, cam):
             need_px = R * cam['fx'] / p['Z'] + R * cam['fx'] / q['Z'] + m
             out.append((d >= need_px, f'容器 {p["id"]} と {q["id"]} の画像上の中心の距離：{d:.0f} px（{need_px:.0f} px 以上）'))
 
+    # 6. 掴める範囲（楕円）が、同じ工程で同時に掴める物どうし・離す先どうしで画像の上で重ならない
+    for ok, msg in zone_checks(layout, cam):
+        out.append((ok, msg))
+
     # 4. 作業域の深さ
     pts = [(f'容器 {c["id"]}', c['Z']) for c in cs] + [(f'蓋 {c["id"]} の置き場所', c['lidRest']['Z']) for c in cs]
     pts += [('ピペットの置き場所', layout['pipette']['rest']['Z']), ('手振りの印', w['Z'])]
@@ -118,6 +124,51 @@ def check(layout, cam):
         px, py = to_page(layout, x, z)
         ok = PAGE_MARGIN <= px <= PAGE_W - PAGE_MARGIN and PAGE_MARGIN <= py <= PAGE_H - PAGE_MARGIN
         out.append((ok, f'{name}：印は紙の上で ({px:.0f}, {py:.0f}) mm'))
+    return out
+
+
+def zones(layout, cam):
+    """掴める範囲と先の範囲。名前 → (u, v, 横の半径, 縦の半径)［画素］。シミュレータの simulator/ui/scene.js と同じ形。"""
+    zs = layout['zones']
+    ytop = layout['tabletopY']
+    lift, hw, hh = zs['gripLiftMm'], zs['halfWidthMm'], zs['halfHeightMm']
+
+    def grab(x, z):
+        return (cam['cx'] + cam['fx'] * x / z, cam['cy'] + cam['fy'] * (ytop - lift) / z, hw * cam['fx'] / z, hh * cam['fy'] / z)
+    out = {}
+    for c in layout['containers']:
+        out[f'容器 {c["id"]}'] = grab(c['X'], c['Z'])
+        out[f'蓋 {c["id"]} の置き場所'] = grab(c['lidRest']['X'], c['lidRest']['Z'])
+        R = layout['openingRadius']
+        out[f'容器 {c["id"]} の先の範囲'] = (cam['cx'] + cam['fx'] * c['X'] / c['Z'], cam['cy'] + cam['fy'] * ytop / c['Z'],
+                                          R * cam['fx'] / c['Z'], hh * cam['fy'] / c['Z'])
+    p = layout['pipette']['rest']
+    out['ピペットの置き場所'] = grab(p['X'], p['Z'])
+    return out
+
+
+# 同時に掴める候補になる組（6 工程を正しくたどるとき）と、離すときに見分ける組
+#   工程 1：容器 A・容器 B・ピペット　　工程 2：蓋 A の置き場所・容器 B・ピペット　　工程 3：蓋 A の置き場所・容器 B
+#   工程 4：容器 A・容器 B　　工程 5〜6：容器 A・蓋 B の置き場所・ピペット
+#   蓋を離すときは自分の容器と自分の置き場所を見分ける
+ZONE_PAIRS = [
+    ('容器 A', '容器 B'), ('容器 A', 'ピペットの置き場所'), ('容器 B', 'ピペットの置き場所'),
+    ('蓋 A の置き場所', '容器 B'), ('蓋 A の置き場所', 'ピペットの置き場所'),
+    ('容器 A', '蓋 B の置き場所'), ('蓋 B の置き場所', 'ピペットの置き場所'),
+    ('容器 A', '蓋 A の置き場所'), ('容器 B', '蓋 B の置き場所'),
+    ('容器 A の先の範囲', '容器 B の先の範囲'),
+]
+
+
+def zone_checks(layout, cam):
+    """楕円どうしが重ならないか。縦横の比がどの楕円も同じ（深さで一様に縮む）ので、和の楕円で厳密に判定できる。"""
+    z = zones(layout, cam)
+    m = layout['assumptions']['imageMarginPx']
+    out = []
+    for a, b in ZONE_PAIRS:
+        (ua, va, rxa, rya), (ub, vb, rxb, ryb) = z[a], z[b]
+        k = math.hypot((ua - ub) / (rxa + rxb + m), (va - vb) / (rya + ryb + m))
+        out.append((k >= 1.0, f'{a} と {b}：画像の上で重ならない（離れ具合 {k:.2f}、1 以上）'))
     return out
 
 

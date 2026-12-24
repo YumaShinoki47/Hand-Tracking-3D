@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>無菌操作シミュレータ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div id="stage">
+    <!-- 映像は CSS で鏡像化する。キャンバスは鏡像化した座標で描く（文字を裏返さないため）。MediaPipe には鏡像化する前の映像を渡す -->
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="message" hidden></div>
+  </div>
+  <aside>
+    <h1>無菌操作シミュレータ</h1>
+    <p id="instruction"></p>
+    <p id="warning"></p>
+    <ol id="steps"></ol>
+    <div id="status"></div>
+    <p class="keys">R：最初からやり直す　L：手の骨格の表示　Z：掴める範囲の表示</p>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

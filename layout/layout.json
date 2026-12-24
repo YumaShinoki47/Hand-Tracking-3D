@@ -7,7 +7,7 @@
   "workAreaZ": [300.0, 500.0],
   "openingRadius": 45.0,
   "containers": [
-    { "id": "A", "X": -40.0, "Z": 350.0, "lidRest": { "X": 80.0, "Z": 320.0 } },
+    { "id": "A", "X": -40.0, "Z": 350.0, "lidRest": { "X": 130.0, "Z": 320.0 } },
     { "id": "B", "X": 60.0, "Z": 450.0, "lidRest": { "X": 170.0, "Z": 480.0 } }
   ],
   "pipette": {
@@ -15,6 +15,12 @@
     "tipOffset": { "X": 110.0, "Y": 40.0, "atZ": 350.0 }
   },
   "waveMark": { "X": 0.0, "Z": 400.0 },
+  "zones": {
+    "description": "掴める範囲（グーで物を掴む・パーで置く場所を見分ける）。画像の上の楕円で、中心は物の位置を gripLiftMm だけ上げた点。半径はその深さでの画素に直す。縦に長いのは、手の高さの不確かさが左右の位置の不確かさより大きいため。ピペットの先の範囲は開口部の中心を中心とし、横の半径は openingRadius、縦は halfHeightMm",
+    "gripLiftMm": 25.0,
+    "halfWidthMm": 40.0,
+    "halfHeightMm": 60.0
+  },
   "assumptions": {
     "fistHalfWidth": 50.0,
     "imageMarginPx": 10.0

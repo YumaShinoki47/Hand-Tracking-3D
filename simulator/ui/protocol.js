@@ -8,7 +8,7 @@
 //   5 B へ出し、ピペットを置き場所へ戻す（右手）
 //   6 容器 B の蓋を閉じる（左手）
 //
-// DOM を触らない。テストは simulator/ui/tests/protocol.test.mjs（node で実行）。
+// DOM を触らない。テストは simulator/tests/protocol.test.mjs（node で実行）。
 
 /** 工程の表示文。phase は工程 5 の中の段階。 */
 export const STEP_TEXT = {

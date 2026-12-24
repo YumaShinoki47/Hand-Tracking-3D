@@ -1,8 +1,8 @@
-// ui/protocol.js の全数テスト（16 状態）。リポジトリの根で：node simulator/ui/tests/protocol.test.mjs
+// ui/protocol.js の全数テスト（16 状態）。リポジトリの根で：node simulator/tests/protocol.test.mjs
 //
 // 期待値は判定木の規則を写したものではなく、状態ごとに「次にやるべきこと」を手で書いた表。
 
-import { deriveStep } from '../protocol.js';
+import { deriveStep } from '../ui/protocol.js';
 
 // 蓋 A 開, 蓋 B 開, 液あり, ピペットを持つ → 工程, 段階, 想定外か, 理由
 const TABLE = [

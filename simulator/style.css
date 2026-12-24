@@ -1,0 +1,27 @@
+:root { --bg: #15181c; --panel: #1e232a; --ink: #e8ecf1; --mute: #9aa4b1; --accent: #f2b84b; --bad: #ff6b6b; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+  font-family: "Yu Gothic UI", "Meiryo", "Hiragino Kaku Gothic ProN", sans-serif; }
+main { display: flex; height: 100vh; }
+
+/* 映像は 4:3 のまま、空いた場所いっぱいに */
+#stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+#stage video, #stage canvas { position: absolute; aspect-ratio: 4 / 3; width: min(100%, calc((100vh) * 4 / 3)); height: auto; }
+#stage video { transform: scaleX(-1); }
+#message { position: absolute; z-index: 2; padding: 18px 28px; background: rgba(0, 0, 0, 0.75); border-radius: 8px;
+  font-size: 20px; max-width: 80%; line-height: 1.6; }
+#message.error { color: var(--bad); border: 1px solid var(--bad); }
+
+aside { width: 360px; padding: 20px 22px; background: var(--panel); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+h1 { font-size: 17px; margin: 0; color: var(--mute); font-weight: normal; }
+#instruction { font-size: 22px; font-weight: bold; margin: 6px 0 0; line-height: 1.5; color: var(--accent); min-height: 3em; }
+#instruction.error { color: var(--bad); }
+#warning { color: var(--bad); margin: 0; min-height: 1.2em; font-size: 14px; }
+#steps { margin: 4px 0; padding-left: 1.6em; line-height: 1.9; font-size: 15px; color: var(--mute); }
+#steps li.current { color: var(--ink); font-weight: bold; }
+#steps li.done { text-decoration: line-through; opacity: 0.6; }
+#status { font-size: 12.5px; border-top: 1px solid #333a43; padding-top: 10px; }
+#status div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; color: var(--mute); }
+#status div b { color: var(--ink); font-weight: normal; text-align: right; overflow-wrap: anywhere; }
+#status div.bad, #status div.bad b { color: var(--bad); }
+.keys { font-size: 12px; color: var(--mute); margin-top: auto; }

@@ -9,8 +9,9 @@
 番号は原稿 5.2.4 の階層番号に合わせてある（1 が取得、7 が描画）。
 
 ```
-層1  取得    core/camera.js         getUserMedia、解像度の検証
+層1  取得    core/camera.js         カメラをラベルで選んで開く、解像度の検証、露出・ホワイトバランスの固定と読み戻し
 層2  入力    core/handFrame.js      HandFrame の生成と検証
+             core/clock.js          撮影時刻（mediaTime + 定数 C）
              core/modelInput.js     歪みの除去、正規化 42 次元、左手の x 反転
 層3  深度    core/depth/model.js        学習済みモデル（ONNX Runtime Web）
              core/depth/geometric.js    幾何手法（B2₀ / B2 / B2' / B3）。geometry.js の geometricWristDepth を呼ぶ
@@ -18,18 +19,32 @@
 層4  幾何    core/geometry.js       (HandFrame, DepthEstimate) → カメラ座標の 21 点、Z_pnp、手のひら中心
              core/sqpnp.js          SQPnP（Z_pnp の姿勢。spec 第 6.3 節）
 層5  判定    core/contamination.js  鉛直円柱への侵入判定、イベント単位の計数
-層6  状態    ui/gesture.js          グー・パー判定（env-4 から流用）
+層6  状態    ui/scene.js            配置（layout/layout.json）を画像に写す。掴める範囲
+             ui/gesture.js          グー・パー判定（env-4 から流用）
              ui/objects.js          蓋・ピペットの把持と追従
              ui/pipette.js          液量の物理
              ui/protocol.js         工程の導出
-層7  描画    ui/render.js           平滑化・鏡像化・キャンバス・ゲージ
-             ui/recorder.js         収録モード
+層7  描画    ui/render.js           平滑化・鏡像化・キャンバス・横の欄
+             ui/recorder.js         収録モード（未実装）
              app.js                 ループのみ。各層を順に呼ぶ
 ```
 
-実装済み（2026-12-23、蓋の規則は 2026-12-24）：`handFrame.js`（検証のみ。MediaPipe の結果から組み立てる部分は収録モードと一緒に作る）、`modelInput.js`、`geometry.js`、`sqpnp.js`、`contamination.js`（持たれた蓋が開口部を覆っているかの 3 次元の判定 `lidClosed` を含む。`spec/handframe.md` 第 7.4 節）。**変えたら `node simulator/core/tests/run_vectors.mjs`（リポジトリの根で、依存なし）を通す。** Python 側と同じテストベクタ（`spec/vectors/`）を使う。`core/` の `.js` は ES Modules で、Node からもそのまま読める。
+実装済み（2026-12-24）：層 1・2・6・7 と `app.js`。層 3〜5 の `core/`（`modelInput.js`、`geometry.js`、`sqpnp.js`、`contamination.js`）は実装済みだが、まだ `app.js` につないでいない（収録時には深度のモデルが無い）。未実装：`core/depth/`、`ui/recorder.js`。
 
-`ui/protocol.js`（工程の導出、2026-12-24）：判定木。**「蓋が両方開いている」を最初に判定する**（後に置くと蓋 B の規則に先に捕まり、誤りとして検出されない）。正しい手順で通らない 8 状態には `unexpected` を立て、`state.jsonl` に残す（試験収録で被験者がどこへ迷い込むかを見る）。**変えたら `node simulator/ui/tests/protocol.test.mjs` を通す**（16 状態の全数と 1 周。期待値は規則を写さず、状態ごとに手で書いた表）。
+**テスト**（リポジトリの根で。依存なし）：
+
+```bash
+node simulator/core/tests/run_vectors.mjs     # core と spec/vectors（Python 側と同じベクタ）
+node simulator/tests/core.test.mjs            # 時刻の定数 C、MediaPipe の結果からの HandFrame の組み立て
+node simulator/tests/scene.test.mjs           # 配置の投影（OpenCV と一致、undistortPoint の逆）、掴める範囲の重なり、配置のハッシュ
+node simulator/tests/gesture.test.mjs         # グー・パー（合成した手、向き・大きさに依らない）、ヒステリシス
+node simulator/tests/objects.test.mjs         # 把持・液・工程。6 工程を 1 周たどる
+node simulator/tests/protocol.test.mjs        # 工程の導出（16 状態の全数と 1 周）
+```
+
+`core/` と `ui/` の `.js` は ES Modules で、DOM を触らないので Node からもそのまま読める（`camera.js` は `navigator` を使うので除く）。DOM を触るのは `ui/render.js` と `app.js` だけ。**ブラウザでの通しの確認は自動化していない。** 2026-12-24 にヘッドレスの Chrome（偽のカメラと、筋書きどおりの手を返す偽の MediaPipe）で、起動・ウォームアップ・工程 1〜3 の描画まで通した。
+
+`ui/protocol.js`（工程の導出）：判定木。**「蓋が両方開いている」を最初に判定する**（後に置くと蓋 B の規則に先に捕まり、誤りとして検出されない）。正しい手順で通らない 8 状態には `unexpected` を立て、`state.jsonl` に残す（試験収録で被験者がどこへ迷い込むかを見る）。テストの期待値は規則を写さず、状態ごとに手で書いた表。
 
 ## 規律
 
@@ -40,6 +55,8 @@ env-4 の判定は `clientX = (1 - pc.x) * window.innerWidth` で画面座標に
 **層をまたいで呼ばない。** 層 N は層 N-1 の出力だけを受け取る。`app.js` が順に呼ぶ。
 
 ## カメラの設定
+
+**カメラはラベルで選ぶ**（`app.js` の `CONFIG.cameraLabel`、`30c9:0030`）。収録中は D405 もカメラとして見えており、既定のカメラに任せると D405 のカラーを開くことがある。内部パラメータがまったく当てはまらないまま黙って動くので、見つからなければ止める。
 
 **`getUserMedia` は 640 × 480 を `exact` で要求する。** 起動時に `videoWidth` / `videoHeight` を検証し、食い違えば止める。
 
@@ -65,30 +82,46 @@ env-4 の判定は `clientX = (1 - pc.x) * window.innerWidth` で画面座標に
 30 fps（1 フレーム 33.3 ms）を保てる最も長い段が 312.5 なので、これに固定する。**330 のように 333 未満でも、切り上げで 62.5 ms になり 16 fps に落ちる。** 読み戻しが要るのはこのため。
 
 - **明るさを関門にする。** 露出を固定すると、明るさは照明だけで決まる。ウォームアップで映像の平均輝度（0〜255）を測り、**50 未満なら収録を開始させない**（50 でも手は 100 % 取れた。それ未満は未確認）。照明を足して明るさ 80 前後を目安にする
-- **ホワイトバランスも固定する**（`whiteBalanceMode: "manual"`、`colorTemperature`）。入力の条件を被験者間で揃えるため。値は本番の照明で一度決めて固定する（2026-12-22 の室内灯で自動のとき 4600 K）
+- **ホワイトバランスも固定する**（`whiteBalanceMode: "manual"`、`colorTemperature`）。入力の条件を被験者間で揃えるため。値は本番の照明で一度決めて固定する（2026-12-22 の室内灯で自動のとき 4600 K）。**いまは起動時に自動で選ばれている色温度でそのまま固定している**（`lockWhiteBalance(track, null)`）。本番の値を決めたら `app.js` で渡す。固定できなくても止めない（fps には効かない）
 - 固定した値（読み戻した `exposureTime`・`colorTemperature`）と、ウォームアップの fps・明るさは `meta.json` に残す
 
 ## 平滑化
 
-**`core/` では平滑化しない。** `ui/render.js` でのみ行う。
+**`core/` では平滑化しない。** `HandFrame` は生のまま記録し、生のまま深度の推定に渡す。
 
 - 学習データは Python 側で作る。JS 側だけ平滑化すると、学習時と推論時で入力の分布が違う
 - 平滑化は時間方向のフィルタなので、「1 フレーム独立に推論する」という設計と矛盾する
-- 利用者が見る手の描画が滑らかであることは必要なので、描画層には残す
+- 利用者が見る手の描画が滑らかであることは必要なので、描画層には残す（`ui/render.js`：手の骨格と、持たれた物の表示位置に EMA。記録する物の位置は生のまま）
+
+`ui/` の操作の判定には時間方向のフィルタが 2 つある。どちらも `HandFrame` には触れず、記録にも深度の推定にも入らない：ジェスチャのヒステリシス（`ui/gesture.js`、3 フレームの多数決）と、ピペットの押し子の EMA（`ui/pipette.js`、env-4 の値）。
 
 深度の出力がジッタついた場合は、**出力側を平滑化する。** 入力を触らない。
 
 ## ジェスチャ判定
 
-**`recognize()` はフレームごとに手 1 つにつき 1 回だけ呼ぶ。** 結果を各層に渡す。
+**判定はフレームごとに 1 回だけ（`GestureRecognizer.update()` に 1 フレーム分の手をまとめて渡す）。** 結果を各層に渡す。
 
 env-4 は 1 フレームに最大 3 回呼んでいた（`processHands`、把持追従、コンタミ判定）。`applyHysteresis()` は呼ばれるたびに履歴へ push するため、`historySize = 3` の履歴が同一フレームの 3 回で埋まり、**3 フレーム分のヒステリシスが実質 1 フレームになっていた。** 同じ構造を持ち込まないこと。
+
+- **`worldLandmarks`（mm）で判定する。** env-4 は画像のランドマークに MediaPipe の z を足して測っていたが、`HandFrame` は z を持たない。画像の x・y だけでは手の傾きで比が歪む。しきい値はすべて比なので（env-4 の値のまま）、単位にも手の大きさにも依らない。`worldLandmarks` が null なら NONE
+- **履歴は手のラベル（Left / Right）ごと。** env-4 は検出の順番で持っていたが、順番はフレームごとに入れ替わる。画面から消えたラベルの履歴は捨てる
+- **同じラベルの手が 2 つ**（MediaPipe の取り違え）なら、前のフレームの手のひらに近いほうを操作に使う（`selectHandsByLabel`）。もう一方は灰色で描くだけ
 
 ## 把持の判定は深度に依存させない
 
 把持（掴む・離す）は、**ジェスチャと手のひら中心の 2 次元的な重なりだけで判定する。** 深度を用いない。
 
 収録時にはまだ学習済みモデルが存在しないため、把持が深度を要求すると循環する。**深度を用いるのはコンタミネーション判定だけに限る。**
+
+規則（`ui/objects.js`）：
+
+- **掴める範囲は画像の上の縦長の楕円**（`ui/scene.js`。大きさは `layout/layout.json` の `zones`）。中心は物の位置を 25 mm 上げた点（グーの手のひら中心は物の少し上にくる）。縦に長いのは、手の高さの不確かさが左右より大きいため
+- **深さの違う物は、机の上で離れていても画像の上で重なりうる。** 同じ工程で同時に掴める物どうしの範囲が重ならないことを、`layout/make_sheet.py`（検査 6）と `simulator/tests/scene.test.mjs` で確かめている。重なっていれば、手前の物を取ろうとして奥の物を掴む
+- グーで、手のひら中心が範囲に入っている物を掴む。複数あれば楕円で測って最も近い物。片手に 1 つ。もう一方の手が持っている物は掴めない
+- パーで離す。蓋は自分の容器の範囲なら容器に載り（`on`）、自分の置き場所の範囲なら置き場所に置かれ、それ以外はその場に置かれる（`placed`、開いたまま）。ピペットも置き場所の範囲なら置き場所に戻る
+- **持っている手が画面から消えても、物は持たれたまま最後の位置に留まる。** 手が戻れば続きから動く。正解のイベントの計算では、その間の蓋は「分からない」になる（`spec/handframe.md` 第 7.4 節）
+- **持たれた蓋の中心は手のひら中心。** 第 7.4 節はこの画像上の位置を、持っている手の手のひら中心の深度で 3 次元に戻す
+- **ピペットの先は手のひら中心から一定の画素数**（`layout.json` の `tipOffset`、右手なら +x、左手なら −x）。先が開口部の範囲（横は開口部の半径）にあり、蓋が載っていない容器とだけ液をやりとりする。吸う・出すは親指で決める（`ui/pipette.js`）
 
 ## 収録モード（`ui/recorder.js`）
 
@@ -119,7 +152,7 @@ env-4 は 1 フレームに最大 3 回呼んでいた（`processHands`、把持
 
 1. Python 側で D405 の収録を開始しておく
 2. 収録モードで起動する
-3. **ウォームアップ（数秒）。** MediaPipe の GPU 初期化のためにどのみち空回しする区間を、次の 2 つに兼ねさせる
+3. **ウォームアップ（4 秒。`C` を決める標本が 30 個そろうまで延びる。20 秒でそろわなければ止める）。** MediaPipe の GPU 初期化のためにどのみち空回しする区間を、次の 2 つに兼ねさせる
    - **露出とホワイトバランスを固定する**（上の「カメラの設定」）
    - **fps と明るさの関門**：実効 fps（`mediaTime` の間隔から）が **29 未満**、または映像の平均輝度が **50 未満**なら、収録を開始させない。照明を直してやり直す
    - **時刻の定数 `C` を決める**（上の「時刻」）
@@ -151,8 +184,9 @@ env-4 は 1 フレームに最大 3 回呼んでいた（`processHands`、把持
 
 | ファイル | 流用 | 変更点 |
 |---|---|---|
-| `js/gestures.js` → `ui/gesture.js` | ほぼそのまま | 距離の比で判定しておりスケール不変。生ランドマークをそのまま渡せる |
-| `js/handTracking.js` → `core/camera.js` + `core/handFrame.js` | 配管のみ | 解像度を `exact` に、露出を固定、平滑化を `ui/` へ、出力を `HandFrame` に |
+| `js/gestures.js` → `ui/gesture.js` | しきい値はそのまま | `worldLandmarks` で判定、履歴をラベルごとに、1 フレーム 1 回（上の「ジェスチャ判定」） |
+| `js/handTracking.js` → `core/camera.js` + `core/handFrame.js` | 配管のみ | カメラをラベルで選ぶ、解像度を `exact` に、露出を固定、平滑化を `ui/render.js` へ、出力を `HandFrame` に |
+| ピペット（`animate()` 内の直書き）→ `ui/pipette.js` + `ui/objects.js` | 値はそのまま | 親指の距離のしきい値を m → mm（0.07 → 70）。先の位置は画面の矩形でなく画像の上の一定のずれ |
 | `updateStepHighlight()` → `ui/protocol.js` | 方式を流用 | 遷移履歴を持たず、現在の状態から現在の工程を導出する方式。リセットが壊れない |
 | `startRecording()` / `stopRecordingAndShowDownload()` | 参考 | env-4 は画面収録（`getDisplayMedia`）。収録モードはカメラ映像を録る |
 | 表示・フィードバック UI | 流用 | — |

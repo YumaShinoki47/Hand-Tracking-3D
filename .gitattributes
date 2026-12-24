@@ -1,0 +1,2 @@
+# 配置のハッシュは敷いたシートに印刷して照合する。改行を変えない（ハッシュの計算は CRLF も LF に揃えるが、念のため）
+layout/layout.json text eol=lf
