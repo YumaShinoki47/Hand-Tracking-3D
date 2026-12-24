@@ -14,6 +14,7 @@
 | `spike/` | 検証用 | 実装前の実現可能性の確認（ブラウザの fps と時刻、ONNX）。`spike/README.md` |
 | `thesis/` | 原稿用 | 原稿の図 |
 | `calib/` | **現役** | 較正の結果（A1・A2・A5）の JSON。両 `core` とデータセット構築が読む。`calib/README.md` |
+| `layout/` | **現役** | 作業域の配置（容器・置き場所・手振りの印）と、机に敷くシートの生成。シミュレータとシートが同じ `layout.json` を読む。`layout/README.md` |
 | `data/` | **git 管理外** | 較正値・収録データ。1 名 10 分で約 7.4 GB。`.gitignore` で除外 |
 | `environments/env-4/` | **凍結** | 2D の参照実装。論文の既存実装にあたる。変更しない |
 | `environments/env-1..3/` | **凍結** | 初期プロトタイプ |
@@ -52,9 +53,9 @@ node simulator/core/tests/run_vectors.mjs     # JavaScript 実装（依存なし
 
 ```bash
 # シミュレータ（静的。ビルド不要。ES Modules のため file:// では動かない）
-cd simulator
+# リポジトリの根で立てる。シミュレータが calib/ と layout/ を読むため
 python -m http.server 8080
-# → http://localhost:8080
+# → http://localhost:8080/simulator/
 
 # パイプライン
 cd pipeline

@@ -1,0 +1,22 @@
+{
+  "description": "作業域の配置。シミュレータ（仮想の容器・置き場所）、机に敷くシート（make_sheet.py）、シートの位置の検証がこの 1 つのファイルを読む。値を変えたら make_sheet.py で検査とシートの作り直しを行い、シートを印刷し直す",
+  "coordinates": "内蔵カメラの座標系（OpenCV の慣習）。+X は画像の右＝被験者から見て左、+Y は下、+Z は奥。長さは mm",
+  "deskY": 265.0,
+  "tabletopY": 100.0,
+  "laptopFrontEdgeZ": 243.0,
+  "workAreaZ": [300.0, 500.0],
+  "openingRadius": 45.0,
+  "containers": [
+    { "id": "A", "X": -40.0, "Z": 350.0, "lidRest": { "X": 80.0, "Z": 320.0 } },
+    { "id": "B", "X": 60.0, "Z": 450.0, "lidRest": { "X": 170.0, "Z": 480.0 } }
+  ],
+  "pipette": {
+    "rest": { "X": -150.0, "Z": 400.0 },
+    "tipOffset": { "X": 110.0, "Y": 40.0, "atZ": 350.0 }
+  },
+  "waveMark": { "X": 0.0, "Z": 400.0 },
+  "assumptions": {
+    "fistHalfWidth": 50.0,
+    "imageMarginPx": 10.0
+  }
+}
