@@ -52,7 +52,8 @@ def visible_points(uv: np.ndarray, is_right: bool, radius_px: float, width: int,
       指の付け根（5・9・13・17）はいつも手前にあるので、上の規則で外さない
     - 手の甲側で、指先が折り返している（第 2 関節から先が付け根のほうへ戻る）指は、第 1 関節と指先が裏にある
     - 手首が隠れている（拳を正面から見ている）とき、親指の付け根（1）と、各指の第 1 関節・指先も奥にある
-    - 親指の付け根側（1・2）が、ほかの指の点の輪郭の中にあれば見えない
+    - 親指の付け根側（1・2）が、ほかの指の点の輪郭の中にあれば見えない。手の甲側では、輪郭に手首も入れる（手のひらの
+      裏に回った付け根）
     """
     import cv2
     front = palm_faces_camera(uv, is_right)
@@ -72,7 +73,7 @@ def visible_points(uv: np.ndarray, is_right: bool, radius_px: float, width: int,
     behind = wrist_hidden(uv, is_right, radius_px)
     if behind:
         v[1] = False
-    fingers = cv2.convexHull(uv[5:21].astype(np.float32))
+    fingers = cv2.convexHull((uv[5:21] if front else np.r_[uv[:1], uv[5:21]]).astype(np.float32))
     for k in (1, 2):
         if cv2.pointPolygonTest(fingers, (float(uv[k, 0]), float(uv[k, 1])), False) > 0:
             v[k] = False

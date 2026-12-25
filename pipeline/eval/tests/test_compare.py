@@ -102,6 +102,10 @@ h2 = make(20); h2.d["labelChanged"][:10] = True; h2.d["world"][10:15] = 0.0
 check("+world の版だけ、ラベルを直した手と worldLandmarks の無い手を学習から外す",
       train_mask(h2, "points21+world")[0].sum() == 85 and train_mask(h2, "points21")[0].all())
 
+h3 = make(20); h3.d["pointVisible"][:, 8] = False; h3.d["valid"][:, 9] = False; h3.d["pointVisible"][:7, 0] = False
+m21, m1 = train_mask(h3, "points21")[2], train_mask(h3, "wrist")[2]
+check("21 点の版は隠れた点も（読めていれば）学習に使い、手首の版は見えている手首だけを使う", m21[:, 8].all() and not m21[:, 9].any() and m1[:, 0].sum() == 93)
+
 print("評価")
 pred, coef = fold_predictions(h, tr, te, {"wrist": h.d["depthMm"][te][:, :1], "points21": h.d["depthMm"][te]}, info)
 S = lambda q: summarize(q, h.d["depthMm"][te], h.seen[te], h.rays[te], h.d["gesture"][te], h.subject[te])

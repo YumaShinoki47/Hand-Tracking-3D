@@ -51,7 +51,8 @@ COLUMNS = {
     "phaseTask": "工程の区間なら True（手振りなら False）", "trial": "試行の番号",
     "isRight": "補正したラベルが Right", "rawIsRight": "元のラベルが Right", "labelSuspect": "ラベルを信用できない",
     "track": "追跡の番号", "input": "モデル入力 42 次元（補正したラベルで左手を反転）",
-    "depthMm": "21 点の深度［mm］（内蔵カメラの Z、表面。無効なら 0）", "valid": "21 点の深度が有効か",
+    "depthMm": "21 点の深度［mm］（内蔵カメラの Z。その画素に見えている、その手の皮膚。隠れた点では手前の指や甲。無効なら 0）",
+    "valid": "その手の皮膚の深度を読めたか（もう一方の手・背景・指の縁は除く）。隠れているかは pointVisible",
     "wristMm": "手首の深度（正解。無効なら 0）", "speedMmS": "手のひら中心の速さ（決まらなければ −1）",
     "handLengthMp": "L_mp", "zPnp": "Z_pnp（求まらなければ 0）",
     "wristResidualMm": "手首の深度 − 手の形から予想される深度（決まらなければ 0）。診断用。選別には使わない",
@@ -98,6 +99,18 @@ def invalidate_occluded(z: list[np.ndarray], ok: list[np.ndarray], uv: list[np.n
             # 相手の、重なっていない点が自分より奥にあるなら、自分が手前（隠れていない）
             if not (free_b.sum() >= 3 and np.median(z[b][free_b]) > np.median(z[a][ok[a]]) + OCCLUDER_NEARER_MM):
                 out[a] &= ~over
+    return out
+
+
+def in_other_hand(uv: list[np.ndarray], radius_px: list[float]) -> list[np.ndarray]:
+    """もう一方の手の輪郭（21 点の凸包を、指の太さだけ広げたもの）に入る点。どちらの皮膚を読んだか確かでないので、
+    どちらが手前でも使わない（全体の 0.06 %。2026-12-25 の試験収録）。"""
+    import cv2
+    out = [np.zeros(21, bool) for _ in uv]
+    if len(uv) == 2:
+        for a, b in ((0, 1), (1, 0)):
+            hull = cv2.convexHull(uv[b].astype(np.float32))
+            out[a] = np.array([cv2.pointPolygonTest(hull, (float(p[0]), float(p[1])), True) >= -radius_px[b] for p in uv[a]])
     return out
 
 
@@ -153,6 +166,8 @@ def _read(job):
     got = [read_landmarks(zmap, q) for q in uv]
     z, ok = [g[0] for g in got], [g[1] for g in got]
     ok2 = invalidate_occluded(z, [invalidate_far(a, b) for a, b in zip(z, ok)], uv)
+    rad = [FINGER_RADIUS_MM * _P.K[0, 0] / (np.median(a[b]) if b.any() else 400.0) for a, b in zip(z, ok2)]
+    ok2 = [b & ~o for b, o in zip(ok2, in_other_hand(uv, rad))]
     out = []
     for i, h, zz, a, b in zip(lines, hands, z, ok, ok2):
         pose = mean_hand_pose(h)

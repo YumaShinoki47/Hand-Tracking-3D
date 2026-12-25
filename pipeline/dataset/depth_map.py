@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 Z_RANGE_MM = (100.0, 1500.0)    # これ以外の深度の点は使わない
 MEDIAN_SIZE = 5
 MIN_VALID = 13                  # 5 × 5 のうち、この数以上の画素に深度があるときだけ読む（過半数）
+MAX_PLANE_RMS_MM = 3.0      # 窓に当てはめた平面からのずれ。手の上では 99 % が 1.1 mm 以下
 
 
 def distort_project(X, Y, Z, K, dist):
@@ -109,11 +110,20 @@ class DepthProjector:
         return out if img is None else (out, img.reshape(self.H, self.W, 3))
 
 
+def plane_rms(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> float:
+    A = np.stack([x, y, np.ones(len(z))], 1).astype(float)
+    return float(np.sqrt(np.mean((z - A @ np.linalg.lstsq(A, z, rcond=None)[0]) ** 2)))
+
+
 def read_landmarks(zmap: np.ndarray, uv: np.ndarray, size: int = MEDIAN_SIZE, min_valid: int = MIN_VALID):
     """各ランドマークの画素の深度。深度のある画素だけで size × size の中央値をとる。
 
     戻り値：(深度［mm］(21,)、valid (21,)、深度のあった画素の数 (21,))。画像の外、または深度のある画素が min_valid 未満なら
     valid は False、深度は 0。補間して埋めない。
+
+    窓に平面を当てはめ、残差の RMS が MAX_PLANE_RMS_MM を超える点も無効にする（指の縁。2 つの面が混じっている）。
+    **窓の中の深度の幅では決めない。** 幅は傾いた面でも大きくなり、グーの見えている手首の 12.6 % を外してしまった
+    （すべて平面で説明できた。2026-12-25 の試験収録、しきい値 15 mm）。
     """
     H, W = zmap.shape
     r = size // 2
@@ -123,9 +133,10 @@ def read_landmarks(zmap: np.ndarray, uv: np.ndarray, size: int = MEDIAN_SIZE, mi
         if not (0 <= ui < W and 0 <= vi < H):
             continue
         w = zmap[max(0, vi - r):vi + r + 1, max(0, ui - r):ui + r + 1]
-        w = w[w > 0]
+        yy, xx = np.nonzero(w > 0)
+        w = w[yy, xx].astype(float)
         cnt[i] = len(w)
-        if len(w) >= min_valid:
+        if len(w) >= min_valid and plane_rms(xx, yy, w) <= MAX_PLANE_RMS_MM:
             z[i] = np.median(w); ok[i] = True
     return z, ok, cnt
 

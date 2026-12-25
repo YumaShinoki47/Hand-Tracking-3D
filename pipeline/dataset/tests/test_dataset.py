@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "pipeline")]
-from dataset.build import invalidate_far, invalidate_occluded, pair_frames, palm_speed, wrist_residual   # noqa: E402
+from dataset.build import in_other_hand, invalidate_far, invalidate_occluded, pair_frames, palm_speed, wrist_residual   # noqa: E402
 from dataset.check_extrinsics import judge, project_color_points, rodrigues                             # noqa: E402
 from dataset.depth_map import DepthProjector, distort_project, read_landmarks                           # noqa: E402
 from dataset.labels import correct_containers, correct_labels                                           # noqa: E402
@@ -167,6 +167,17 @@ check("元の記録は変えず、持っていない蓋もそのまま", lid["he
 r = correct_containers(C, [{"raw": "Right", "fixed": "Left", "palm": [0.7, 0.7]}])
 check("持っている手が見えなければ holderVisible = False（別の手に付け替えない）", r[0]["lid"]["holderVisible"] is False)
 
+yy, xx = np.mgrid[0:40, 0:40]
+steep = 400.0 + 6.0 * xx + 2.0 * yy                                              # 幅 32 mm の急な面
+edge = np.where(xx < 20, 400.0, 430.0)
+z, ok, _ = read_landmarks(steep, np.array([[20.0, 20.0]]))
+check("急に傾いた面は、窓の中の幅が大きくても読む", ok[0] and abs(z[0] - 560) < 1e-6)
+check("指の縁（30 mm の段差）は読まない。2 画素離れれば読む", not read_landmarks(edge, np.array([[20.0, 20.0]]))[1][0] and read_landmarks(edge, np.array([[23.0, 20.0]]))[1][0])
+box = np.array([[100 + 10 * (k % 5), 100 + 10 * (k // 5)] for k in range(21)], float)
+far_ = box + [300, 0]; far_[3] = [120, 120]; far_[4] = [145, 120]; far_[5] = [160, 120]
+io = in_other_hand([box, far_], [9.0, 9.0])
+check("もう一方の手の輪郭（指の太さ込み）に入る点を、手前かどうかに関わらず外す", io[1].tolist() == [k in (3, 4) for k in range(21)] and not in_other_hand([box], [9.0])[0].any())
+
 # ------------------------------------------------------------------ 手首が見えているか
 print("手首が見えているか")
 # 右手の手のひらをカメラに向けて指を伸ばした形（鏡像化していない画像では、親指と人差し指が右に来る）
@@ -203,6 +214,9 @@ check("手の甲側で折った指：先の 2 点は裏、付け根は見えて�
 for f in range(4):
     back[8 + 4 * f, 1] = 318                                                     # 指先が付け根の真裏に来ても
 check("手の甲側では、指先が真裏に来ても付け根は見えている", not {5, 9, 13, 17} & vp(back))
+
+q = back.copy(); q[1] = (q[0] + q[5] + q[17]) / 3                                 # 親指の付け根が、手のひらの真裏にある
+check("手の甲側：手のひらの裏に回った親指の付け根は見えない", 1 in vp(q) and 1 not in vp(at(palm, 400)))
 
 # ------------------------------------------------------------------ A5 の検査
 print("A5 の検査")

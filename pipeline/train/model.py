@@ -6,7 +6,8 @@
   wrist+world     入力 42 + 63 次元（worldLandmarks）     → 手首の深度
   points21+world  入力 42 + 63 次元                       → 21 点の深度
 
-損失は深度の二乗誤差［mm²］。正解が無い点（読めない、隠れている）は損失に入れない。
+損失は深度の二乗誤差［mm²］。正解が無い点は損失に入れない。21 点の版の正解は「その画素に見えている、その手の皮膚」なので、
+手自身に隠れた点も、読めていれば入る（選ぶのは eval/compare.py の train_mask）。
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ def fit(X: np.ndarray, Y: np.ndarray, M: np.ndarray, seed: int = 0, epochs: int 
         raise ValueError("学習に使える手が足りない")
     net = DepthNet(x.shape[1], y.shape[1])
     net.x_mean.copy_(x.mean(0)); net.x_std.copy_(x.std(0).clamp_min(1e-6))
-    # 正解が 1 つも無い出力（隠れたままの点）は、全体の平均から始める
+    # 正解が 1 つも無い出力（いつも読めない点）は、全体の平均から始める
     n = m.sum(0); net.y_mean.copy_(torch.where(n > 0, (y * m).sum(0) / n.clamp_min(1), (y * m).sum() / m.sum()))
     opt = torch.optim.AdamW(net.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     steps = epochs * int(np.ceil(len(x) / BATCH))

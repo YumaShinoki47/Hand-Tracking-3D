@@ -8,7 +8,10 @@
   points21, points21+world  21 点の深度を直接学習
   D405 の手首             手首に D405 の読みをそのまま使い、21 点は形から（手首が完全に正しい場合の、形による誤差）
 
-- 正解は D405 の直接の読みだけ。読めて、自分の手に隠れていない点（visibility.py）だけで測る
+- 正解は D405 の直接の読みだけ。**主の評価は、自分の手に隠れていない点（visibility.py）だけで測る**
+- 補足として、読めた点すべて（隠れた点では、その画素に見えている手前の皮膚）でも測る。関節の位置を出す方法は、定義の
+  違いだけで損をするので、主の評価には使わない
+- 21 点の版は、読めた点すべてで学習する（出力の定義が「その画素に見えている、その手の皮膚」。spec 第 4 節）
 - 形を使う方法には、学習側のデータで直した補正（手首の直線の補正と、点ごとの定数）を与える。補正なしも併記する
 - 学習側・評価側の分け方は train/data.py の folds（被験者 1 人抜き）
 - subjects.json は {"s01": {"handLengthMm": 176, "sex": "female"}, ...}。無い項目が要る方法（B2′・B3）は省く
@@ -60,7 +63,7 @@ def train_mask(h: Hands, variant: str) -> tuple[np.ndarray, np.ndarray, np.ndarr
         use &= ~h.d["labelChanged"] & (h.d["world"] != 0).any(1)
     if variant.startswith("wrist"):
         return use, h.d["depthMm"][:, :1], h.seen[:, :1]
-    return use, h.d["depthMm"], h.seen
+    return use, h.d["depthMm"], h.d["valid"]
 
 
 def _job(a):
@@ -180,6 +183,9 @@ def main() -> int:
     wrist_ok = M["seen"][:, :1]                              # 「D405 の手首」は手首が見えていないと作れない
     res = {k: summarize(p, M["truth"], M["seen"] & (wrist_ok if k.startswith("D405") else True), M["rays"], M["pose"], M["subject"]) for k, p in P.items()}
 
+    A = np.concatenate([h.d["valid"][te][usable[te]] for _, _, te in F])
+    res_all = {k: summarize(p, M["truth"], A & (wrist_ok if k.startswith("D405") else True), M["rays"], M["pose"], M["subject"]) for k, p in P.items()}
+
     shown = [k for k in ("D405 の手首", "B1", "B2₀", "B2", "B2′", "B3", *VARIANT_NAMES) if k in res]
     d = h.d
     lines = [f"# 方法の比較：{a.name}", ""]
@@ -197,6 +203,12 @@ def main() -> int:
     bands = [f"手首/{lo}-{hi}" for lo, hi in BANDS]
     lines += ["## 手首の深度帯ごと", "", "| 方法 | " + " | ".join(b[3:] + " mm" for b in bands) + " |", "|---" * (len(bands) + 1) + "|"]
     lines += [f"| {k} | " + " | ".join(f"{res[k][b]['rms']}" if b in res[k] else "—" for b in bands) + " |" for k in shown if not k.startswith("D405")]
+    lines += ["", "## 補足：読めた点すべて（隠れた点では、手前に見えている皮膚との差）", "",
+              "形から 21 点を作る方法は関節の位置を出すので、隠れた点では定義の違いだけで誤差が出る。方法の優劣には使わない。", "",
+              "| 方法 | " + " | ".join(f"{g}（グー）" for g in GROUPS) + " |", "|---" * (len(GROUPS) + 1) + "|"]
+    lines += [f"| {k} | " + " | ".join(f"{x['rms']}" if (x := res_all[k].get(f"{g}/FIST")) else "—" for g in GROUPS) + " |" for k in shown]
+    c = [res_all[shown[-1]].get(f"{g}/FIST") for g in GROUPS]
+    lines += ["| 点の数 | " + " | ".join(str(x["n"]) if x else f"{MIN_POINTS} 未満" for x in c) + " |"]
     over = [f"{g}・{p} {res['D405 の手首'][f'{g}/{p}']['rms']} mm" for g in ("指先", "付け根", "第2関節") for p in ("OPEN", "FIST")
             if res["D405 の手首"].get(f"{g}/{p}", {"rms": 0})["rms"] > REQUIREMENT_MM]
     lines += ["", "## 方式を決める基準", "",
@@ -208,7 +220,7 @@ def main() -> int:
         "folders": [str(x) for x in a.folders], "provisional": h.provisional, "leaveOneSubjectOut": real, "seeds": a.seeds, "epochs": a.epochs,
         "handsTotal": len(h.subject), "handsTrain": {v: int((train_mask(h, v)[0] & train_mask(h, v)[2].any(1)).sum()) for v in VARIANT_NAMES},
         "handsEval": int(usable.sum()), "noShape_pct": round(100 * float((d["zPnp"] <= 0).mean()), 2),
-        "results": res, "coefficients": coefs}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        "results": res, "resultsAllSkin": res_all, "coefficients": coefs}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(lines)); print(f"保存：{out}（{time.perf_counter() - t0:.0f} 秒）")
     return 0
 
