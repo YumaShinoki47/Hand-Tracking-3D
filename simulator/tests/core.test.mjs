@@ -18,7 +18,7 @@ import { handFramesFromResult, intrinsicsFromCalib, validateHandFrame, HandFrame
   check('C を決める前に timestampMs を呼ぶと投げる', threw);
   const C = clock.freeze();
   check('C は外れ値に引かれず中央値になる', near(C, 10400, 1.0), `C = ${C.toFixed(3)}`);
-  check('撮影時刻 = timeOrigin + mediaTime×1000 + C', near(clock.timestampMs(6.0), origin + 6000 + C, 1e-6));
+  check('フレームの時刻 = timeOrigin + mediaTime×1000 + C', near(clock.timestampMs(6.0), origin + 6000 + C, 1e-6));
   threw = false;
   try { clock.addSample(1, 1); } catch { threw = true; }
   check('C を決めた後は標本を足せない（セッション中は変えない）', threw);

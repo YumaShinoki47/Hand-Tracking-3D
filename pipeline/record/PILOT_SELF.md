@@ -29,10 +29,11 @@
 ## 0. 準備（毎回）
 
 - [ ] D405 を USB で接続する
-- [ ] PC とカメラのアームを動かしていないことを確かめる（動かすと A5 の較正をやり直し）
+- [ ] PC とカメラのアームを動かしていないことを確かめる（動かすと A5 の較正をやり直し）。**2026-12-25 に、較正のときから約 3.6° ずれていると分かった。A5 をやり直すまで次の収録はしない**
 - [ ] シート（`layout/sheet_A3.pdf`）を、PC の手前の縁の**太線**（紙の端ではない）と左右の中央に合わせて固定する。右下のハッシュが `bf2a0ce9c6e5` であること
 - [ ] 腕時計・指輪を外し、袖をまくる
 - [ ] 空き容量を確かめる。1 回の収録（10 分）で D405 が約 7.4 GB、ブラウザが約 0.3 GB 使う
+- [ ] **ノート PC の画面に Chrome だけを出す。収録が終わるまで、この画面には何も重ねない**（急に何か開くときも、外付けのモニターに出す）
 - [ ] 照明を本番と同じにする（ブラインドを閉め、室内灯で一定に）
 - [ ] 8080 番で古いサーバが残っていないか確かめる：`netstat -ano | findstr :8080`（何か出たら止める。根の `CLAUDE.md`「起動方法」）
 
@@ -140,6 +141,18 @@ python depth_recorder.py verify ..\..\data\raw\pilot\pilot_YYYYMMDD_HHMMSS
 - [ ] `meta.json` の `status` が `complete`
 - [ ] `meta.json` の `stalls` が空、`warnings` が空（あれば内容をメモ）
 - [ ] `session.webm` を開いて、手振りから最後まで映っている
+
+時刻合わせと較正（リポジトリの根で。装置を片付ける前に）：
+
+```
+python pipeline\sync\offset.py data\raw\pilot\pilot_YYYYMMDD_HHMMSS data\raw\pilot\pilot_YYYYMMDD_HHMMSS_web
+python pipeline\dataset\check_extrinsics.py data\raw\pilot\pilot_YYYYMMDD_HHMMSS data\raw\pilot\pilot_YYYYMMDD_HHMMSS_web
+python pipeline\dataset\overlay.py data\raw\pilot\pilot_YYYYMMDD_HHMMSS data\raw\pilot\pilot_YYYYMMDD_HHMMSS_web
+```
+
+- [ ] `offset.py` の相関が 0.9 以上（ラグは −28 ms 前後）
+- [ ] `check_extrinsics.py` が合格（差 3 画素以下）。不合格なら装置が動いている。**次の収録に進まない**
+- [ ] `data\derived\a5check\...\overlay.jpg` で、丸が手の上に乗っている
 
 ### 手の長さを測る
 

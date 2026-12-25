@@ -5,10 +5,9 @@
 //   1 / 2 / 3 / 0：いまの姿勢の印（1 親指を立てる、2 普通に握る、3 押す、0 印なし）。CSV の posture 列に入る
 //
 // 2026-12-24 の 1 回目の記録で、押し子を「親指が上か下か」の 2 状態に改めた（ui/pipette.js）。
-// 2 回目以降は、しきい値を手の大きさで割った比にするかを決めるため、手の大きさ（手首 → 中指の付け根、
-// 手長 L_mp）も書く。DOM を触る（ダウンロード）ので app.js と同じ層に置く。
+// 2 回目以降は、手の大きさ（手首 → 中指の付け根、手長 L_mp）も書く（しきい値をセッションごとに手の大きさへ合わせる。
+// ui/pipette.js）。DOM を触る（ダウンロード）ので app.js と同じ層に置く。
 
-import { THUMB_UP_ABOVE_MM, THUMB_DOWN_BELOW_MM } from './ui/pipette.js';
 
 export const POSTURES = { 0: '', 1: '立てる', 2: '握る', 3: '押す' };
 const WINDOW_MS = 2000;
@@ -42,6 +41,7 @@ export class Diagnostics {
     this.prevPresented = null;
     this.prevMedia = null;
     this.last = new Map();     // ラベル → 直近の値（表示用）
+    this.plunger = null;       // 押し子（いまのしきい値の表示用）
   }
 
   /** キーを処理したら true */
@@ -79,6 +79,7 @@ export class Diagnostics {
     while (this.recent.length && f.perf - this.recent[0].perf > WINDOW_MS) this.recent.shift();
 
     const p = f.ws.pipette;
+    this.plunger = f.ws.plunger;
     const base = {
       perf_ms: f.perf, media_ms: f.md.mediaTime * 1000, presented: f.md.presentedFrames, skipped, gap_ms: gap,
       visibility: document.visibilityState, detect_ms: f.detectMs, draw_ms: f.drawMs, frame_ms: f.frameMs, posture: this.posture,
@@ -123,7 +124,7 @@ export class Diagnostics {
       const r = this.last.get(label);
       const name = label === 'Right' ? '右手' : '左手';
       if (!r) { out.push([name, '映っていない', false]); continue; }
-      out.push([`${name} 親指→人差し指 mm（離す > ${THUMB_UP_ABOVE_MM}、押す < ${THUMB_DOWN_BELOW_MM}）`, f(r.thumb_index_mm), false]);
+      out.push([`${name} 親指→人差し指 mm（離す > ${f(this.plunger.upAboveMm, 1)}、押す < ${f(this.plunger.downBelowMm, 1)}）`, f(r.thumb_index_mm), false]);
       out.push([`${name} 手のひらの長さ / 手長 mm`, `${f(r.palm_len_mm)} / ${f(r.hand_len_mm)}`, false]);
       if (r.held === 'pipette') out.push([`${name} 押し子`, r.plunger === 'up' ? '離している' : '押している', false]);
     }

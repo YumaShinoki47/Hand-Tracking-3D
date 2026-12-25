@@ -106,7 +106,7 @@ def enable_global_time(dev: rs.device) -> bool:
     """タイムスタンプをホスト時計の領域に揃える。
 
     有効だと frame.get_timestamp() がホスト時計のミリ秒（エポック基準）を返す。
-    ブラウザ側の HandFrame.timestampMs も同じエポック基準のミリ秒（mediaTime 由来の撮影時刻。
+    ブラウザ側の HandFrame.timestampMs も同じエポック基準のミリ秒（mediaTime 由来のフレームの時刻。
     spec/handframe.md 第 3 節）なので、定常オフセット（A6）を除けばそのまま突き合わせられる。
     無効だとデバイス内蔵クロックになり、比較する土台が無い。
     """

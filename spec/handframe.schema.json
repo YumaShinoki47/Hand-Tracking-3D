@@ -46,7 +46,7 @@
       "type": "object",
       "required": ["timestampMs", "width", "height", "intrinsics", "handedness", "handednessScore", "landmarks", "worldLandmarks"],
       "properties": {
-        "timestampMs": { "type": "number", "description": "撮影時刻（エポックミリ秒）。performance.timeOrigin + mediaTime × 1000 + C" },
+        "timestampMs": { "type": "number", "description": "フレームの時刻（エポックミリ秒）。performance.timeOrigin + mediaTime × 1000 + C。撮像時刻に対して一定のオフセットを持つ（A6 が推定）。補正せずに撮像時刻として扱わないこと" },
         "width": { "type": "integer", "minimum": 1 },
         "height": { "type": "integer", "minimum": 1 },
         "intrinsics": { "$ref": "#/$defs/intrinsics" },

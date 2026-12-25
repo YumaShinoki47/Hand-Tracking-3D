@@ -1,7 +1,7 @@
 // シミュレータのループ。各層を順に呼ぶだけで、判定や状態を持たない（simulator/CLAUDE.md「層の分け方」）。
 //
 //   層 1 取得  core/camera.js        カメラを開き、解像度・露出・ホワイトバランスを固定
-//   層 2 入力  core/handFrame.js     MediaPipe の結果 → HandFrame（時刻は core/clock.js の撮影時刻）
+//   層 2 入力  core/handFrame.js     MediaPipe の結果 → HandFrame（時刻は core/clock.js のフレームの時刻）
 //   層 6 状態  ui/gesture.js → ui/objects.js → ui/protocol.js
 //   層 7 描画  ui/render.js、収録 ui/recorder.js（書き出し）・ui/recordPanel.js（横の欄）
 //
@@ -13,12 +13,12 @@
 import { openCamera, lockExposure, lockWhiteBalance, CameraError, WIDTH, HEIGHT } from './core/camera.js';
 import { MediaClock, MIN_CLOCK_SAMPLES } from './core/clock.js';
 import { handFramesFromResult, intrinsicsFromCalib } from './core/handFrame.js';
-import { palmCenter2d } from './core/geometry.js';
+import { handLengthMp, palmCenter2d } from './core/geometry.js';
 import { buildScene, layoutHash } from './ui/scene.js';
 import { GestureRecognizer, selectHandsByLabel } from './ui/gesture.js';
 import { Workspace } from './ui/objects.js';
 import { deriveStep } from './ui/protocol.js';
-import { CAPACITY, THUMB_UP_ABOVE_MM, THUMB_DOWN_BELOW_MM } from './ui/pipette.js';
+import { CAPACITY, REFERENCE_HAND_LENGTH_MM } from './ui/pipette.js';
 import { Renderer } from './ui/render.js';
 import {
   FILES, FRAME_TIMES_COLUMNS, WAVE_S, FLUSH_MS, GATE,
@@ -168,7 +168,7 @@ async function main() {
 
     const rec = {
       subject, name, parentName: parent.name, writer, status: 'recording',
-      phase: 'wave', wavePrevMedia: null, waveRightOnlyS: 0, frame: 0, trial: 0, trials: [],
+      phase: 'wave', wavePrevMedia: null, waveRightOnlyS: 0, waveHandLengths: [], frame: 0, trial: 0, trials: [],
       wallStartEpochMs: Date.now(), wallEndEpochMs: null,
       firstTs: null, lastTs: null, waveStartMs: null, waveEndMs: null,
       handFrames: 0, rejected: 0, detectErrors: 0, unexpectedEntries: 0,
@@ -190,6 +190,7 @@ async function main() {
     rec.recorder = mr;
 
     ws.reset(); gestures.reset();
+    ws.plunger.calibrate([]);      // 手振りが終わるまでは基準のしきい値
     s.wasUnexpected = false;
     s.rec = rec;
     rec.timer = setInterval(() => { writer.flush(meta()); }, FLUSH_MS);
@@ -271,7 +272,7 @@ async function main() {
       subjectId: rec.subject, session: rec.name,
       files: FILES,
       wallStartEpochMs: rec.wallStartEpochMs, wallEndEpochMs: rec.wallEndEpochMs,
-      // 以下の時刻（…Ms）はすべて撮影時刻（timestampMs と同じ時間軸、エポックミリ秒）
+      // 以下の時刻（…Ms）はすべてフレームの時刻（timestampMs と同じ時間軸、エポックミリ秒、A6 の補正前）
       firstTimestampMs: rec.firstTs, lastTimestampMs: rec.lastTs,
       // 手振りの区間は「右手だけが映っている時間」が WAVE_S 秒たまるまで（startMs〜endMs はそれより長い）
       wave: { seconds: WAVE_S, rightOnlySeconds: rec.waveRightOnlyS, startMs: rec.waveStartMs, endMs: rec.waveEndMs, hand: 'Right' },
@@ -285,7 +286,13 @@ async function main() {
       intrinsics, calib: { file: 'calib/webcam_intrinsics.json', content: calib },
       layout: { file: 'layout/layout.json', hash, content: layout },
       mediapipe: { tasksVision: CONFIG.tasksVision, model: CONFIG.model, delegate: 'GPU', ...CONFIG.landmarker },
-      pipette: { thumbUpAboveMm: THUMB_UP_ABOVE_MM, thumbDownBelowMm: THUMB_DOWN_BELOW_MM, capacity: CAPACITY },
+      // 押し子のしきい値（このセッションで使った値）。手振りの区間の L_mp の中央値に合わせてある。handLengthMm が
+      // null なら、まだ手振りの途中か標本が足りず、基準のまま
+      pipette: {
+        thumbUpAboveMm: ws.plunger.upAboveMm, thumbDownBelowMm: ws.plunger.downBelowMm,
+        handLengthMm: ws.plunger.handLengthMm, handLengthSamples: ws.plunger.handLengthSamples,
+        referenceHandLengthMm: REFERENCE_HAND_LENGTH_MM, scale: ws.plunger.scale, capacity: CAPACITY,
+      },
       counts: {
         videoFrames: rec.frame, handFrames: rec.handFrames, rejectedHands: rec.rejected, detectErrors: rec.detectErrors,
         unexpectedEntries: rec.unexpectedEntries,
@@ -333,6 +340,8 @@ async function main() {
       ['ホワイトバランス', wb.locked ? `${wb.colorTemperature} K 固定` : `固定できず（${wb.whiteBalanceMode ?? '—'}）`, !wb.locked],
       ['時刻の定数 C', clock.frozen ? `${clock.offsetMs.toFixed(1)} ms` : '—', false],
       ['ウォームアップの fps', s.warmupFps === null ? '—' : s.warmupFps.toFixed(1), s.warmupFps !== null && s.warmupFps < GATE.minCameraFps],
+      ['押し子のしきい値', `${ws.plunger.downBelowMm.toFixed(1)} / ${ws.plunger.upAboveMm.toFixed(1)} mm`
+        + (ws.plunger.handLengthMm === null ? '（基準）' : `（手長 ${ws.plunger.handLengthMm.toFixed(0)} mm に合わせた）`), false],
       ['配置', hash, false],
       ['カメラ', cam.label, false],
       ['想定外の状態に入った回数', String(s.unexpectedEntries), s.unexpectedEntries > 0],
@@ -386,7 +395,7 @@ async function main() {
       s.stalls.push({
         atEpochMs: performance.timeOrigin + perfNow, gapMs, hidden: s.hiddenSinceLastFrame,
         phase: recording ? `record:${rec.phase}` : s.phase,
-        // 撮影時刻の時間軸で、止まる直前と直後のフレーム（記録のどこに空白があるか）
+        // フレームの時刻の時間軸で、止まる直前と直後のフレーム（記録のどこに空白があるか）
         fromMs: clock.frozen ? clock.timestampMs(s.prevMediaAll) : null, toMs: clock.frozen ? clock.timestampMs(mediaTime) : null,
       });
       s.alert = {
@@ -433,7 +442,7 @@ async function main() {
       return;
     }
 
-    // 層 2：HandFrame（撮影時刻）
+    // 層 2：HandFrame
     const timestampMs = clock.timestampMs(mediaTime);
     const built = result ? handFramesFromResult(result, timestampMs, intrinsics, video.videoWidth, video.videoHeight)
       : { frames: [], rejected: [] };
@@ -448,7 +457,9 @@ async function main() {
       const rightOnly = frames.length === 1 && frames[0].handedness === 'Right';
       if (rec.wavePrevMedia !== null && rightOnly) rec.waveRightOnlyS += Math.min(0.1, Math.max(0, mediaTime - rec.wavePrevMedia));
       rec.wavePrevMedia = mediaTime;
+      if (rightOnly && frames[0].worldLandmarks !== null) rec.waveHandLengths.push(handLengthMp(frames[0]));
       if (rec.waveRightOnlyS >= WAVE_S) {
+        ws.plunger.calibrate(rec.waveHandLengths);
         rec.waveEndMs = timestampMs;
         rec.phase = 'task';
         message.hidden = true;

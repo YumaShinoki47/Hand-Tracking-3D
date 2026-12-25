@@ -1,9 +1,12 @@
-// 撮影時刻（spec/handframe.md 第 3 節「時刻」）。
+// フレームの時刻（spec/handframe.md 第 3 節「時刻」）。
 //
 //   timestampMs = performance.timeOrigin + mediaTime × 1000 + C
 //
 // C はセッションの定数［ms］。ウォームアップ区間で「返却時刻（performance.now()）− mediaTime × 1000」の
 // 中央値をとって決め、セッション中は変えない。更新し続けると、返却時刻の揺れ（標準偏差 5.5 ms）を持ち込み直す。
+//
+// **撮像時刻ではない。** C を返却時刻から決めるので、撮像から返却までの遅れの分だけ後ろにずれる（一定。試験収録で
+// 28 ms）。D405 と突き合わせるときは、A6 の推定値 L を足す（pipeline/sync/offset.py）。
 //
 // DOM を触らない。performance も受け取った値だけを使う（Node でテストできるように）。
 // この関数は spec が定める HandFrame の生成手続きの一部だが、Python 側は時刻を作らない（記録を読むだけ）ので 1 実装。
@@ -44,7 +47,7 @@ export class MediaClock {
     return this.offsetMs;
   }
 
-  /** 撮影時刻（エポックミリ秒）。C が決まる前に呼ぶと投げる。 */
+  /** フレームの時刻（エポックミリ秒、A6 の補正前）。C が決まる前に呼ぶと投げる。 */
   timestampMs(mediaTimeS) {
     if (this.offsetMs === null) throw new Error('C が決まっていない（ウォームアップの後に呼ぶ）');
     return this.timeOriginMs + mediaTimeS * 1000 + this.offsetMs;

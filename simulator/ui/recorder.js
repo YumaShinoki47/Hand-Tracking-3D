@@ -37,7 +37,7 @@ export const SUBJECT_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 export const FRAME_TIMES_COLUMNS = [
   'frame',            // セッションの中の映像フレームの番号（0 から）。state.jsonl の frame と同じ
-  'timestampMs',      // 撮影時刻（エポックミリ秒）。HandFrame・state.jsonl と同じ値
+  'timestampMs',      // フレームの時刻（エポックミリ秒、A6 の補正前）。HandFrame・state.jsonl と同じ値
   'mediaTimeMs',      // requestVideoFrameCallback の mediaTime × 1000
   'returnEpochMs',    // コールバックが呼ばれた時刻（timeOrigin + performance.now()）。診断用
   'captureEpochMs',   // metadata.captureTime をエポックに直したもの。無ければ空
@@ -152,7 +152,7 @@ const r6 = v => (v === null || v === undefined ? null : Math.round(v * 1e6) / 1e
  * （spec/handframe.md 第 9.4 節）。containers の形式は spec が定め、それ以外はこの関数が定める。
  *
  * @param {object} a
- *   frame：映像フレームの番号、timestampMs：撮影時刻、phase：'wave' | 'task'、trial：試行の番号（手振りの間は 0）、
+ *   frame：映像フレームの番号、timestampMs：フレームの時刻、phase：'wave' | 'task'、trial：試行の番号（手振りの間は 0）、
  *   ws：Workspace、step：deriveStep の結果、done：その試行を終えたか、
  *   hands：[{ label, selected, palm: [x, y] | null, gesture: { type, raw, fistSubType, thumbIndexMm } | null }]、
  *   events：Workspace.update の出来事

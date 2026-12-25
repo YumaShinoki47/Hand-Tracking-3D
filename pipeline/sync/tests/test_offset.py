@@ -4,17 +4,19 @@
 
 本物に寄せた合成：手振り（1.2 Hz 前後で揺らぐ上下運動 + ゆっくりした位置の変化）を、
 - D405：30 fps、時刻は正確（depth_ts_ms）、ときどき検出が抜ける
-- ブラウザ：30 fps で撮り、時刻は「撮影時刻 + 真のずれ − L」に 16 ms 刻みの量子化と揺れ、ほかのカメラなので
+- ブラウザ：30 fps で撮り、時刻は「撮像時刻 + 真のずれ − L」に 16 ms 刻みの量子化と揺れ、ほかのカメラなので
   y の縮尺と原点が違い、雑音も違う
 で標本化し、L を取り戻せるかを見る。
 """
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from offset import Series, estimate_lag  # noqa: E402
+from offset import LagResult, Series, estimate_lag, write_a6_to_meta  # noqa: E402
 
 failed = 0
 
@@ -37,12 +39,12 @@ def make(true_lag_ms, seed, dur_s=12.0, drop=0.05):
     fine = np.arange(0, dur_s + 2, 0.001)
     y = motion(fine, rng)
     t0 = 1.7e12
-    # D405：撮影時刻そのまま
+    # D405：撮像時刻そのまま
     td = np.arange(0.5, dur_s + 1.5, 1 / 30.0)
     yd = 0.8 * np.interp(td, fine, y) + 0.1 + rng.normal(0, 0.003, len(td))
     keep = rng.random(len(td)) > drop
     d = Series(t0 + td[keep] * 1000, yd[keep], yd[keep])
-    # ブラウザ：撮影時刻 tc。記録される時刻は tc − L（補正後 = 記録 + L = tc）。16 ms 刻みに量子化
+    # ブラウザ：撮像時刻 tc。記録される時刻は tc − L（補正後 = 記録 + L = tc）。16 ms 刻みに量子化
     tc = np.arange(0.5, dur_s + 1.5, 1 / 30.0) + rng.uniform(0, 0.03)
     yb = np.interp(tc, fine, y) + rng.normal(0, 0.004, len(tc))
     rec = tc * 1000 - true_lag_ms
@@ -82,6 +84,24 @@ flat_b = Series(t, 0.5 + rng.normal(0, 0.002, len(t)), t * 0)
 flat_d = Series(t + 5, 0.5 + rng.normal(0, 0.002, len(t)), t * 0)
 e = estimate_lag(flat_b, flat_d, t[0] + 1000, t[-1] - 1000, "y")
 check("雑音だけなら相関は低い（0.3 未満）", e.r_peak is not None and e.r_peak < 0.3, f"r {e.r_peak:.3f}")
+
+print("\nmeta.json への書き足し")
+with tempfile.TemporaryDirectory() as td:
+    w = Path(td)
+    orig = {"clock": {"offsetMs": 757.6484999761583, "timeOrigin": 1798166695300.5}, "ラベル": "日本語", "a": [1, 2.5, None, True]}
+    (w / "meta.json").write_text(json.dumps(orig, ensure_ascii=False), encoding="utf-8")
+    good = LagResult(-27.965, 0.983, None, 100, [], [])
+    ok = write_a6_to_meta(w, good, "data/raw/x/x_20261225_114112")
+    m = json.loads((w / "meta.json").read_text(encoding="utf-8"))
+    check("lagMs を書き足し、ほかの値は変えない", ok and m["a6"]["lagMs"] == -27.965 and {k: v for k, v in m.items() if k != "a6"} == orig)
+    check("改行は LF のまま、一時ファイルを残さない", b"\r" not in (w / "meta.json").read_bytes() and [p.name for p in w.iterdir()] == ["meta.json"])
+    write_a6_to_meta(w, LagResult(-30.0, 0.95, None, 100, [], []), "y")
+    m2 = json.loads((w / "meta.json").read_text(encoding="utf-8"))
+    check("推定し直したら置き換える", m2["a6"]["lagMs"] == -30.0 and m2["a6"]["d405"] == "y")
+    keep = (w / "meta.json").read_bytes()
+    check("相関が低い・求まらない推定は書かない",
+          not write_a6_to_meta(w, LagResult(82.0, 0.62, None, 100, [], []), "z")
+          and not write_a6_to_meta(w, LagResult(None, None, None, 0, [], []), "z") and (w / "meta.json").read_bytes() == keep)
 
 print(f"\noffset：{'すべて通った' if not failed else f'{failed} 件が失敗'}")
 sys.exit(1 if failed else 0)

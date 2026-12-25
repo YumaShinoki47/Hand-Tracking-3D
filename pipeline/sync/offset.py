@@ -5,7 +5,7 @@
 
 手続き（pipeline/CLAUDE.md「A6」）：
 - ブラウザ側：handframes.jsonl の手のひら中心（spec 第 6.5 節、core.geometry.palm_center_2d）の正規化 y。
-  時間軸は timestampMs（撮影時刻、mediaTime 由来）
+  時間軸は timestampMs（フレームの時刻、mediaTime 由来。撮像時刻から一定だけずれている）
 - D405 側：カラーに MediaPipe をかけた手のひら中心の正規化 y（sync/d405_hands.py）。時間軸は depth_ts_ms
 - どちらも左右判定のラベルが "Right" の手を追う。同じラベルが 2 本なら直前の位置に近いほう
 - 共通の時間格子（200 Hz）で、ラグ L ごとに「ブラウザの y(t)」と「D405 の y(t + L)」の相関を求め、
@@ -19,14 +19,20 @@
 
 出力：data/derived/a6/<ブラウザのセッション名>/ に a6.json（結果）、a6.png（図）、d405_palm.npz
 （D405 側の系列。MediaPipe に 2〜3 分かかるので、2 回目からはこれを使う。--recompute で作り直す）。
+
+あわせて、ブラウザの meta.json に a6 キー（lagMs など）を書き足す。データだけを受け取った人が、timestampMs が補正前の
+値であることと、補正の量を知るため（spec 第 3 節）。**handframes.jsonl と state.jsonl の timestampMs は変えない。**
+相関が低い（MIN_R 未満）ときは書かない。--no-meta で書き足さない。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass, asdict
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +48,7 @@ HIGHPASS_S = 2.0            # この幅の移動平均を引いて、ゆっく�
 MAX_LAG_MS = 400.0          # 探すラグの範囲（±）。手振りの周期（0.5〜1 秒）の半分程度
 LAG_STEP_MS = 2.0
 MIN_OVERLAP = 0.5           # 窓の中で両方の値がそろう割合がこれ未満のラグは使わない
+MIN_R = 0.9                 # 手振りの区間の相関がこれ未満なら、推定を信用しない（meta.json に書かない）
 
 
 # ------------------------------------------------------------------ 系列
@@ -165,6 +172,37 @@ def estimate_lag(b: Series, d: Series, t0: float, t1: float, coord: str = "y",
     return LagResult(lag, float(r[k]), second, n0, lags.tolist(), [None if not np.isfinite(v) else float(v) for v in r])
 
 
+# ------------------------------------------------------------------ meta.json への書き足し
+
+def write_a6_to_meta(web_dir: Path, e: LagResult, d405: str) -> bool:
+    """meta.json に a6 キーを足す（あれば置き換える）。ほかのキーは変えない。
+
+    別のファイルに書き切ってから差し替えるので、途中で落ちても元の meta.json が壊れない。
+    推定を信用できない（求まらない、相関が MIN_R 未満）ときは書かず False を返す。
+    """
+    if e.lag_ms is None or e.r_peak is None or e.r_peak < MIN_R:
+        return False
+    path = web_dir / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    before = {k: v for k, v in meta.items() if k != "a6"}
+    meta["a6"] = {
+        "lagMs": round(e.lag_ms, 3),
+        "sign": "撮像時刻（D405 の depth_ts_ms の時計）= timestampMs + lagMs。timestampMs は補正していない",
+        "rPeak": round(e.r_peak, 4),
+        "d405": Path(d405).name,
+        "tool": "pipeline/sync/offset.py",
+        "estimatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    tmp = path.with_name("meta.json.tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    back = json.loads(tmp.read_text(encoding="utf-8"))
+    if {k: v for k, v in back.items() if k != "a6"} != before:
+        tmp.unlink()
+        raise RuntimeError("meta.json の書き直しで a6 以外の値が変わった。元のまま残した")
+    os.replace(tmp, path)
+    return True
+
+
 # ------------------------------------------------------------------ 実行
 
 def main() -> int:
@@ -174,6 +212,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "derived" / "a6")
     ap.add_argument("--window-s", type=float, default=15.0, help="工程の区間を分ける窓の長さ［秒］")
     ap.add_argument("--recompute", action="store_true", help="D405 側の系列を作り直す")
+    ap.add_argument("--no-meta", action="store_true", help="ブラウザの meta.json に a6 キーを書き足さない")
     a = ap.parse_args()
 
     meta = json.loads((a.web / "meta.json").read_text(encoding="utf-8"))
@@ -220,6 +259,12 @@ def main() -> int:
     (out / "a6.json").write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     plot(b, d, wave_y, w0, w1, wins, out / "a6.png")
     print(f"\n保存：{out / 'a6.json'}、{out / 'a6.png'}")
+    if a.no_meta:
+        return 0
+    if not write_a6_to_meta(a.web, wave_y, a.d405):
+        print(f"⚠ 手振りの区間の相関が {MIN_R} に届かないので、meta.json には書かない。この収録の時刻は揃えられない")
+        return 1
+    print(f"meta.json に a6.lagMs = {wave_y.lag_ms:+.1f} ms を書き足した")
     return 0
 
 

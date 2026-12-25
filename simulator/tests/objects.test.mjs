@@ -7,7 +7,7 @@ import { intrinsicsFromCalib } from '../core/handFrame.js';
 import { buildScene } from '../ui/scene.js';
 import { Workspace } from '../ui/objects.js';
 import { GESTURE, FIST_SUBTYPE } from '../ui/gesture.js';
-import { CAPACITY, Plunger, transfer } from '../ui/pipette.js';
+import { CAPACITY, Plunger, transfer, REFERENCE_HAND_LENGTH_MM, MIN_HAND_LENGTH_SAMPLES } from '../ui/pipette.js';
 import { deriveStep } from '../ui/protocol.js';
 
 const K = intrinsicsFromCalib(JSON.parse(readFileSync(new URL('../../calib/webcam_intrinsics.json', import.meta.url))));
@@ -146,6 +146,35 @@ const stepOf = ws => { const d = deriveStep(ws.protocolInput()); return `${d.ste
   check('満タンなら吸わない', transfer(p, c, 'up', 1.0) === null && c.liquid === 40);
   const p2 = { liquid: 5 }, c2 = { liquid: 0 };
   check('出す量は入っている分まで', transfer(p2, c2, 'down', 1.0) === 'dispense' && p2.liquid === 0 && c2.liquid === 5);
+}
+{
+  // しきい値はセッションごとに 1 回、手振りの区間の L_mp の中央値に合わせる（2026-12-25）
+  const n = MIN_HAND_LENGTH_SAMPLES;
+  const pl = new Plunger();
+  check('手の大きさ：合わせる前は基準の 42 / 35 mm', pl.upAboveMm === 42 && pl.downBelowMm === 35 && pl.handLengthMm === null);
+  pl.calibrate(Array(n).fill(REFERENCE_HAND_LENGTH_MM));
+  check('手の大きさ：基準と同じ手なら変わらない', near(pl.upAboveMm, 42, 1e-9) && near(pl.downBelowMm, 35, 1e-9));
+  // 基準の 0.85 倍の手（手長 約 160 mm）が親指を立てると 41 mm（基準の手の 48 mm にあたる）
+  const small = new Plunger();
+  check('小さい手：合わせないと、立てても離したとみなせない', small.update(41) === 'down');
+  small.calibrate(Array(n).fill(0.85 * REFERENCE_HAND_LENGTH_MM));
+  check('小さい手：合わせると 35.7 / 29.75 mm になり、立てれば離す', near(small.upAboveMm, 35.7, 1e-9) && near(small.downBelowMm, 29.75, 1e-9) && small.update(41) === 'up');
+  // 基準の 1.15 倍の手が親指を下げても、35 mm を少し上回ることがある
+  const big = new Plunger();
+  big.calibrate(Array(n).fill(1.15 * REFERENCE_HAND_LENGTH_MM));
+  big.update(60);
+  check('大きい手：合わせると、下げた 38 mm を押したとみなす', big.state === 'up' && big.update(38) === 'down');
+  const noisy = new Plunger();
+  noisy.calibrate([...Array(n).fill(170), 400, 10, null, NaN, 500]);
+  check('中央値を使う：外れた値や欠けた値に引きずられない', noisy.handLengthMm === 170 && noisy.handLengthSamples === n + 3);
+  const few = new Plunger();
+  few.calibrate(Array(n - 1).fill(150));
+  check('標本が足りなければ合わせない（基準のまま、標本数は残す）', few.scale === 1 && few.handLengthMm === null && few.handLengthSamples === n - 1);
+  const ws = new Workspace(sc);
+  ws.plunger.calibrate(Array(n).fill(160));
+  const up = ws.plunger.upAboveMm;
+  ws.reset();
+  check('次の試行（reset）でもしきい値は変わらない', ws.plunger.upAboveMm === up && up < 42);
 }
 {
   // 液は A → B の一方向にだけ動く（2026-12-25）
