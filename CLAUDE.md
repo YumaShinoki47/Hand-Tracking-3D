@@ -58,9 +58,7 @@ python -m http.server 8080
 # → http://localhost:8080/simulator/
 
 # パイプライン
-cd pipeline
-.\venv\Scripts\activate      # Windows PowerShell
-pip install -r requirements.txt
+pip install -r pipeline/requirements.txt      # Python 3.14。コマンドはリポジトリの根で打つ（pipeline/CLAUDE.md）
 ```
 
 `environments/env-*` も同様に `python -m http.server` で動く。

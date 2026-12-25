@@ -14,7 +14,7 @@ from dataset.build import invalidate_far, invalidate_occluded, pair_frames, palm
 from dataset.check_extrinsics import judge, project_color_points, rodrigues                             # noqa: E402
 from dataset.depth_map import DepthProjector, distort_project, read_landmarks                           # noqa: E402
 from dataset.labels import correct_containers, correct_labels                                           # noqa: E402
-from dataset.visibility import palm_faces_camera, wrist_hidden                                          # noqa: E402
+from dataset.visibility import palm_faces_camera, visible_points, wrist_hidden                                          # noqa: E402
 
 n_ok = n_ng = 0
 
@@ -187,6 +187,22 @@ check("手のひら側：輪郭のすぐ外（指の太さより近い）も隠�
 check("手のひら側：指の太さより離れれば見えている", not wrist_hidden(at(fist, 386), True, 12))
 check("手の甲側：輪郭のすぐ外は見えている", not wrist_hidden(at(fist, 378), False, 12))
 check("左手（左右を裏返した形）でも同じ", wrist_hidden(flip(at(fist, 378)), False, 12) and not wrist_hidden(flip(at(fist, 378)), True, 12))
+
+vp = lambda p, r=True: set(np.flatnonzero(~visible_points(p, r, 9, 640, 480)).tolist())
+check("開いた手は 21 点とも見えている（左手も）", vp(palm) == set() and vp(flip(palm), False) == set())
+q = palm.copy(); q[20] = [270, -5]
+check("画像の外の点は見えない", vp(q) == {20})
+q = palm.copy(); q[8] = q[11] + [3, 0]                                            # 人差し指の先が中指の第 1 関節に重なる
+check("ほかの指に重なった点は、重ねられた側もいっしょに外す", {8, 11} <= vp(q) and not {5, 9, 13, 17, 0} & vp(q))
+check("拳の正面：付け根だけが確実に見えている", {0, 1, 7, 8, 11, 12, 15, 16, 19, 20} <= vp(at(fist, 350)) and not {5, 9, 13, 17} & vp(at(fist, 350)))
+back = flip(palm)                                                                # 右手の甲側。指を向こうへ折る
+for f in range(4):
+    back[5 + 4 * f:9 + 4 * f, 1] = [320, 275, 290, 310]
+check("手の甲側で折った指：先の 2 点は裏、付け根は見えている", {7, 8, 11, 12, 15, 16, 19, 20} <= vp(back) and not {0, 5, 9, 13, 17} & vp(back))
+
+for f in range(4):
+    back[8 + 4 * f, 1] = 318                                                     # 指先が付け根の真裏に来ても
+check("手の甲側では、指先が真裏に来ても付け根は見えている", not {5, 9, 13, 17} & vp(back))
 
 # ------------------------------------------------------------------ A5 の検査
 print("A5 の検査")

@@ -29,3 +29,54 @@ def wrist_hidden(uv: np.ndarray, is_right: bool, radius_px: float) -> bool:
     import cv2
     d = cv2.pointPolygonTest(cv2.convexHull(uv[5:21].astype(np.float32)), (float(uv[0, 0]), float(uv[0, 1])), True)
     return bool(d > (-radius_px if palm_faces_camera(uv, is_right) else 0.0))
+
+
+FINGERS = ((1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20))
+PALM_OUTLINE = (0, 1, 5, 9, 13, 17)
+KNUCKLES = (5, 9, 13, 17)
+
+
+def _segment_distance(p, a, b) -> float:
+    d = b - a
+    t = min(1.0, max(0.0, float((p - a) @ d) / max(float(d @ d), 1e-9)))
+    return float(np.hypot(*(p - a - t * d)))
+
+
+def visible_points(uv: np.ndarray, is_right: bool, radius_px: float, width: int, height: int) -> np.ndarray:
+    """21 点が、その手自身に隠れずに見えているか。**迷う点は見えないとする**（評価に使う点を選ぶため）。
+
+    - 画像の外の点は見えない。手首は wrist_hidden
+    - 指の点が、ほかの指の骨、または同じ指の隣り合わない骨から指の太さ以内なら見えない。どちらが手前かは 2 次元では
+      決まらないので、手前の点もいっしょに外す
+    - 手の甲側が映っているとき、指は必ず向こう側へ曲がるので、手のひらの輪郭に入った指の点は見えない。逆に、
+      指の付け根（5・9・13・17）はいつも手前にあるので、上の規則で外さない
+    - 手の甲側で、指先が折り返している（第 2 関節から先が付け根のほうへ戻る）指は、第 1 関節と指先が裏にある
+    - 手首が隠れている（拳を正面から見ている）とき、親指の付け根（1）と、各指の第 1 関節・指先も奥にある
+    - 親指の付け根側（1・2）が、ほかの指の点の輪郭の中にあれば見えない
+    """
+    import cv2
+    front = palm_faces_camera(uv, is_right)
+    v = (uv[:, 0] >= 0) & (uv[:, 1] >= 0) & (uv[:, 0] <= width - 1) & (uv[:, 1] <= height - 1)
+    v[0] &= not wrist_hidden(uv, is_right, radius_px)
+    outline = cv2.convexHull(uv[list(PALM_OUTLINE)].astype(np.float32))
+    for f in FINGERS:
+        for k in f:
+            if not front and k in KNUCKLES:
+                continue
+            for g in FINGERS:
+                for a, b in zip(g, g[1:]):
+                    if k not in (a, b) and _segment_distance(uv[k], uv[a], uv[b]) < radius_px:
+                        v[k] = False
+            if not front and f != FINGERS[0] and cv2.pointPolygonTest(outline, (float(uv[k, 0]), float(uv[k, 1])), False) > 0:
+                v[k] = False
+    behind = wrist_hidden(uv, is_right, radius_px)
+    if behind:
+        v[1] = False
+    fingers = cv2.convexHull(uv[5:21].astype(np.float32))
+    for k in (1, 2):
+        if cv2.pointPolygonTest(fingers, (float(uv[k, 0]), float(uv[k, 1])), False) > 0:
+            v[k] = False
+    for mcp, pip, dip, tip in FINGERS[1:]:
+        if behind or (not front and (uv[tip] - uv[pip]) @ (uv[pip] - uv[mcp]) < 0):
+            v[[dip, tip]] = False
+    return v

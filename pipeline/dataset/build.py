@@ -33,7 +33,7 @@ from core.geometry import PALM, hand_length_mp, mean_hand_pose, palm_center_2d  
 from core.model_input import model_input, normalized_landmarks                    # noqa: E402
 from dataset.depth_map import DepthProjector, landmark_pixels, read_landmarks      # noqa: E402
 from dataset.labels import correct_containers, correct_labels                      # noqa: E402
-from dataset.visibility import FINGER_RADIUS_MM, wrist_hidden                      # noqa: E402
+from dataset.visibility import FINGER_RADIUS_MM, visible_points, wrist_hidden      # noqa: E402
 
 MAX_PAIR_DT_MS = 17.0           # D405 のフレーム間隔の半分（16.7 ms）。これを超えるのは D405 側が抜けたとき
 SPEED_SPAN = 2                  # 速さは前後 SPEED_SPAN フレーム（計 5 フレーム）の幅で求める
@@ -56,7 +56,13 @@ COLUMNS = {
     "handLengthMp": "L_mp", "zPnp": "Z_pnp（求まらなければ 0）",
     "wristResidualMm": "手首の深度 − 手の形から予想される深度（決まらなければ 0）。診断用。選別には使わない",
     "wristHidden": "手首が自分の指に隠れている（visibility.py。2 次元だけで判定）。学習にも評価にも使わない",
-    "train": "学習に使える", "eval": "評価に使える",
+    "pointVisible": "21 点が自分の手に隠れずに見えているか（visibility.py。2 次元だけで判定。迷えば False）",
+    "shapeZ": "21 点の深度。worldLandmarks の形を姿勢に合わせた値（第 6.1 節の P_i.z。求まらなければ 0）",
+    "world": "worldLandmarks の 63 次元［mm］（補正したラベルで左手の x を反転。null なら 0）",
+    "labelChanged": "ラベルを直した手（worldLandmarks の形は、元の誤ったラベルの側に合っている）",
+    "gesture": "シミュレータの判定（FIST / OPEN / NONE、操作に使わなかった手は空）。姿勢ごとの集計用",
+    "train": "手首の学習に使える", "eval": "手首の評価に使える",
+    "trainMotion": "学習の条件のうち、手首が読めて見えていることを除いたもの（21 点の学習用）", "evalMotion": "同じく評価の条件",
 }
 
 
@@ -223,8 +229,15 @@ def main() -> int:
     right = np.array([x == "Right" for x in lab.label])
     hand_z = np.array([np.median(z[j][ok[j]]) if ok[j].any() else 400.0 for j in range(n)])
     rad = FINGER_RADIUS_MM * DepthProjector(extrinsics=a.extrinsics).K[0, 0] / hand_z
-    hidden = np.array([wrist_hidden(landmark_pixels(H[j]), right[j], rad[j]) for j in range(n)])
-    base = paired & ok[:, 0] & ~hidden & ~lab.suspect & (speed >= 0)
+    px = [landmark_pixels(h) for h in H]
+    hidden = np.array([wrist_hidden(px[j], right[j], rad[j]) for j in range(n)])
+    seen = np.array([visible_points(px[j], right[j], rad[j], H[j]["width"], H[j]["height"]) for j in range(n)])
+    motion = paired & ~lab.suspect & (speed >= 0)
+    base = motion & ok[:, 0] & ~hidden
+    world = np.array([[c for p in h["worldLandmarks"] for c in ((p["x"] if r else -p["x"]), p["y"], p["z"])]
+                      if h["worldLandmarks"] else [0.0] * 63 for h, r in zip(H, right)])
+    gest = [next((x.get("gesture") or "" for x in state[f]["hands"] if x["selected"] and x["label"] == lb
+                  and np.hypot(x["palm"][0] - c[0], x["palm"][1] - c[1]) < 1e-3), "") for f, lb, c in zip(fr, raw, palm2)]
     cols = {
         "line": np.arange(n), "frame": fr, "timestampMs": ts, "captureMs": ts + lag, "blob": blob, "pairDtMs": dt,
         "phaseTask": np.array([state[f]["phase"] == "task" for f in fr]), "trial": np.array([state[f]["trial"] for f in fr]),
@@ -232,6 +245,8 @@ def main() -> int:
         "labelSuspect": lab.suspect, "track": lab.track, "input": np.array([model_input(h) for h in fixed]),
         "depthMm": z, "valid": ok, "wristMm": z[:, 0], "speedMmS": speed, "handLengthMp": lmp, "zPnp": shape[:, 0],
         "wristResidualMm": res, "wristHidden": hidden,
+        "pointVisible": seen, "shapeZ": shape, "world": world, "labelChanged": np.array([x != y for x, y in zip(raw, lab.label)]),
+        "gesture": np.array(gest), "trainMotion": motion & (speed <= TRAIN_MAX_SPEED), "evalMotion": motion & (speed <= EVAL_MAX_SPEED),
         "train": base & (speed <= TRAIN_MAX_SPEED), "eval": base & (speed <= EVAL_MAX_SPEED),
     }
     assert set(cols) == set(COLUMNS)
@@ -263,6 +278,7 @@ def main() -> int:
         },
         "pairDtMs_rms": round(float(np.sqrt(np.mean(dt[paired] ** 2))), 2), "unpaired_pct": pct(~paired),
         "valid_pct_by_landmark": [pct(ok[:, k]) for k in range(21)],
+        "visible_pct_by_landmark": {g: [pct(seen[np.array(gest) == g][:, k]) for k in range(21)] for g in ("OPEN", "FIST") if g in gest},
         "points_on_other_surface": int(occ.sum()), "hands_with_points_on_other_surface_pct": pct(occ > 0),
         "wristMm_quantiles_0_5_50_95_100": q(z[ok[:, 0], 0]),
         "excluded_pct": {"wrist_invalid": pct(~ok[:, 0]), "wrist_hidden": pct(hidden), "label_suspect": pct(lab.suspect), "speed_unknown": pct(speed < 0),
