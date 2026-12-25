@@ -42,7 +42,7 @@ node simulator/core/tests/run_vectors.mjs     # JavaScript 実装（依存なし
 
 - **長さは mm。** 深度センサは 0.1 mm 単位で出すが、`core` の境界では mm に揃える
 - **時刻はエポックミリ秒。** `performance.now()` のような単調時計を `HandFrame` に入れない
-- **`HandFrame.timestampMs` は撮像時刻ではない。** フレームのメディア時刻をエポックに写した値で、撮像時刻から一定だけずれている（試験収録で 28 ms 後ろ）。D405 の `depth_ts_ms` と突き合わせるときは、A6 の推定値 L（`meta.json` の `a6.lagMs`）を足す（`spec/handframe.md` 第 3 節）。到着側の時刻（返却時刻、`host_epoch_ms`）は診断用
+- **`HandFrame.timestampMs` は撮像時刻ではない。** フレームのメディア時刻をエポックに写した値で、撮像時刻から一定だけずれている（試験収録で約 30 ms 後ろ）。D405 の `depth_ts_ms` と突き合わせるときは、A6 の推定値 L（`meta.json` の `a6.lagMs`）を足す（`spec/handframe.md` 第 3 節）。到着側の時刻（返却時刻、`host_epoch_ms`）は診断用
 - **カメラ座標系は OpenCV 慣習。** 光軸 +Z（奥が正）、+X 右、+Y 下
 - **`HandFrame` の座標は鏡像化しない。** 鏡像化は描画層だけの責任
 - **左手の x 反転はモデル入力を作るときだけ。** `HandFrame` は生のまま持つ

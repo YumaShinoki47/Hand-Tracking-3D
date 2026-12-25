@@ -29,7 +29,7 @@
 ## 0. 準備（毎回）
 
 - [ ] D405 を USB で接続する
-- [ ] PC とカメラのアームを動かしていないことを確かめる（動かすと A5 の較正をやり直し）。**2026-12-25 に、較正のときから約 3.6° ずれていると分かった。A5 をやり直すまで次の収録はしない**
+- [ ] PC とカメラのアームを動かしていないことを確かめる（動かすと A5 の較正をやり直し）。目印のテープがずれていないかを見る。**2026-12-25 の夕方に A5 をやり直した。** そのあと最初の収録は 2 分ほどの短いものにし、`check_extrinsics.py` の合格を確かめてから 10 分の収録に進む
 - [ ] シート（`layout/sheet_A3.pdf`）を、PC の手前の縁の**太線**（紙の端ではない）と左右の中央に合わせて固定する。右下のハッシュが `bf2a0ce9c6e5` であること
 - [ ] 腕時計・指輪を外し、袖をまくる
 - [ ] 空き容量を確かめる。1 回の収録（10 分）で D405 が約 7.4 GB、ブラウザが約 0.3 GB 使う
@@ -150,7 +150,7 @@ python pipeline\dataset\check_extrinsics.py data\raw\pilot\pilot_YYYYMMDD_HHMMSS
 python pipeline\dataset\overlay.py data\raw\pilot\pilot_YYYYMMDD_HHMMSS data\raw\pilot\pilot_YYYYMMDD_HHMMSS_web
 ```
 
-- [ ] `offset.py` の相関が 0.9 以上（ラグは −28 ms 前後）
+- [ ] `offset.py` の相関が 0.99 以上（ラグは −30 ms 前後）
 - [ ] `check_extrinsics.py` が合格（差 3 画素以下）。不合格なら装置が動いている。**次の収録に進まない**
 - [ ] `data\derived\a5check\...\overlay.jpg` で、丸が手の上に乗っている
 

@@ -7,7 +7,9 @@
 - ブラウザ側：handframes.jsonl の手のひら中心（spec 第 6.5 節、core.geometry.palm_center_2d）の正規化 y。
   時間軸は timestampMs（フレームの時刻、mediaTime 由来。撮像時刻から一定だけずれている）
 - D405 側：カラーに MediaPipe をかけた手のひら中心の正規化 y（sync/d405_hands.py）。時間軸は depth_ts_ms
-- どちらも左右判定のラベルが "Right" の手を追う。同じラベルが 2 本なら直前の位置に近いほう
+- どちらも左右判定のラベルが "Right" の手を追う。同じラベルが 2 本なら直前の位置に近いほう。ブラウザ側のラベルは
+  先に補正する（dataset/labels.py）。生のラベルは数フレームだけ左右が入れ替わり、もう一方の手（マウスに置いた左手など）へ跳ぶ
+- 移動平均は、両方の値がそろう点だけで、両方の系列から同じ範囲を引く（検出の抜け方が違っても、同じ動きには同じ値を引く）
 - 共通の時間格子（200 Hz）で、ラグ L ごとに「ブラウザの y(t)」と「D405 の y(t + L)」の相関を求め、
   最大のところを放物線で内挿する
 
@@ -41,14 +43,19 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "pipeline"))
 sys.path.insert(0, str(ROOT / "pipeline" / "record"))
 from core.geometry import palm_center_2d  # noqa: E402
+from dataset.labels import correct_labels  # noqa: E402
 
 GRID_HZ = 200.0
 MAX_GAP_MS = 100.0          # これより離れた 2 つの標本の間は補間しない（検出が抜けた区間）
+MAX_JUMP = 0.15             # 隣り合う標本の間で手のひら中心がこれより動いたら、別の手へ跳んだかもしれないので、そこで切る（正規化座標）
+MIN_RUN_MS = 300.0          # 切れ端がこれより短ければ使わない
 HIGHPASS_S = 2.0            # この幅の移動平均を引いて、ゆっくりした位置の変化を除く
 MAX_LAG_MS = 400.0          # 探すラグの範囲（±）。手振りの周期（0.5〜1 秒）の半分程度
 LAG_STEP_MS = 2.0
-MIN_OVERLAP = 0.5           # 窓の中で両方の値がそろう割合がこれ未満のラグは使わない
-MIN_R = 0.9                 # 手振りの区間の相関がこれ未満なら、推定を信用しない（meta.json に書かない）
+MIN_OVERLAP = 0.5           # ブラウザに手が映っている時間のうち、両方の値がそろう割合がこれ未満のラグは使わない
+MIN_OVERLAP_S = 3.0         # 両方の値がそろう時間がこれ未満のラグは使わない［秒］
+MIN_R = 0.99                # 手振りの区間の相関がこれ未満なら、推定を信用しない（meta.json に書かない）。
+                            # 正しく取れた手振りは 0.998 以上。ほかの手が数フレーム混じると 0.92 でも 30 ms 外れた（2026-12-25）
 
 
 # ------------------------------------------------------------------ 系列
@@ -61,24 +68,40 @@ class Series:
 
 
 def browser_series(web_dir: Path, hand: str = "Right") -> Series:
-    """handframes.jsonl から、各フレームで追う手（hand のラベル）の手のひら中心。"""
-    by_ts: dict[float, list[dict]] = {}
+    """handframes.jsonl から、各フレームで追う手（補正したラベルが hand の手）の手のひら中心。"""
     with open(web_dir / "handframes.jsonl", encoding="utf-8") as f:
-        for line in f:
-            hf = json.loads(line)
-            if hf["handedness"] == hand:
-                by_ts.setdefault(hf["timestampMs"], []).append(hf)
-    t, xs, ys = [], [], []
-    prev = None
-    for ts in sorted(by_ts):
-        cands = [palm_center_2d(hf) for hf in by_ts[ts]]
-        if prev is not None and len(cands) > 1:
-            c = min(cands, key=lambda p: (p[0] - prev[0]) ** 2 + (p[1] - prev[1]) ** 2)
+        H = sorted((json.loads(line) for line in f), key=lambda h: h["timestampMs"])
+    return follow_hand([h["timestampMs"] for h in H], [palm_center_2d(h) for h in H], [h["handedness"] for h in H],
+                       [h["handednessScore"] for h in H], hand)
+
+
+def follow_hand(t_ms, palm, label, score, hand: str = "Right") -> Series:
+    """手の列（時刻の昇順、1 手 1 要素。同じ時刻は同じフレーム）のラベルを補正し、hand の手の系列にする。"""
+    t_ms = np.asarray(t_ms, float); palm = np.asarray(palm, float).reshape(-1, 2)
+    r = correct_labels(t_ms, t_ms, palm, label, score)
+    pick: list[int] = []
+    for i in np.flatnonzero((np.array(r.label) == hand) & ~r.suspect):
+        if pick and t_ms[pick[-1]] == t_ms[i]:          # 同じ手の二重検出：直前の位置に近いほう
+            if len(pick) > 1 and np.hypot(*(palm[i] - palm[pick[-2]])) < np.hypot(*(palm[pick[-1]] - palm[pick[-2]])):
+                pick[-1] = i
         else:
-            c = cands[0]
-        prev = c
-        t.append(ts); xs.append(c[0]); ys.append(c[1])
-    return Series(np.array(t), np.array(ys), np.array(xs))
+            pick.append(i)
+    return drop_short_runs(Series(t_ms[pick], palm[pick, 1], palm[pick, 0]))
+
+
+def drop_short_runs(s: Series) -> Series:
+    """位置が跳んだところ・標本が抜けたところで切り、短い切れ端を除く。
+
+    手が速く動くと追跡が切れ、その前後の数フレームだけ、もう一方の手を追うことがある（2026-12-25、0.2 秒で 30 ms 外れた）。
+    """
+    if not len(s.t_ms):
+        return s
+    cut = (np.hypot(np.diff(s.x), np.diff(s.y)) > MAX_JUMP) | (np.diff(s.t_ms) > MAX_GAP_MS)
+    run = np.r_[0, np.cumsum(cut)]
+    t0 = np.full(run[-1] + 1, np.inf); t1 = np.full(run[-1] + 1, -np.inf)
+    np.minimum.at(t0, run, s.t_ms); np.maximum.at(t1, run, s.t_ms)
+    k = (t1 - t0)[run] >= MIN_RUN_MS
+    return Series(s.t_ms[k], s.y[k], s.x[k])
 
 
 def d405_series(prefix: str, t_from: float, t_to: float, cache: Path, recompute: bool, hand: str = "Right") -> Series:
@@ -114,14 +137,16 @@ def sample(t_src: np.ndarray, v_src: np.ndarray, t: np.ndarray, max_gap_ms: floa
     return np.interp(t, t_src, v_src), ok
 
 
-def highpass(t_src: np.ndarray, v: np.ndarray, width_s: float = HIGHPASS_S) -> np.ndarray:
-    """時間幅 width_s の移動平均（標本の時刻で数える）を引く。"""
+def highpass(v: np.ndarray, ok: np.ndarray, width_s: float = HIGHPASS_S) -> np.ndarray:
+    """格子の上の値 v から、幅 width_s の移動平均（ok の点だけで数える）を引く。ok の点だけを返す。"""
     if width_s <= 0:
-        return v - v.mean()
-    c = np.concatenate([[0.0], np.cumsum(v)])
-    lo = np.searchsorted(t_src, t_src - width_s * 500.0)
-    hi = np.searchsorted(t_src, t_src + width_s * 500.0, side="right")
-    return v - (c[hi] - c[lo]) / (hi - lo)
+        return v[ok] - v[ok].mean()
+    half = int(width_s * GRID_HZ / 2)
+    c = np.r_[0.0, np.cumsum(np.where(ok, v, 0.0))]
+    n = np.r_[0, np.cumsum(ok)]
+    i = np.flatnonzero(ok)
+    lo = np.maximum(i - half, 0); hi = np.minimum(i + half + 1, len(v))
+    return v[i] - (c[hi] - c[lo]) / (n[hi] - n[lo])
 
 
 @dataclass
@@ -139,7 +164,6 @@ def estimate_lag(b: Series, d: Series, t0: float, t1: float, coord: str = "y",
                  highpass_s: float = HIGHPASS_S) -> LagResult:
     """区間 [t0, t1]（ブラウザの時刻）で、ブラウザの v(t) と D405 の v(t + L) の相関が最大になる L。"""
     vb = getattr(b, coord); vd = getattr(d, coord)
-    vb = highpass(b.t_ms, vb, highpass_s); vd = highpass(d.t_ms, vd, highpass_s)
     grid = np.arange(t0, t1, 1000.0 / GRID_HZ)
     yb, okb = sample(b.t_ms, vb, grid)
     lags = np.arange(-max_lag_ms, max_lag_ms + step_ms / 2, step_ms)
@@ -150,9 +174,11 @@ def estimate_lag(b: Series, d: Series, t0: float, t1: float, coord: str = "y",
         m = okb & okd
         if abs(L) < step_ms / 2:
             n0 = int(m.sum())
-        if m.sum() < MIN_OVERLAP * len(grid) or m.sum() < 20:
+        # 割合は区間の長さではなく、手が映っていた時間に対して数える。手振りの区間には、手を構えるまでの
+        # 空白が何十秒も入りうる（右手だけの時間が 10 秒たまるまで続くため。2026-12-25 に 50 秒のうち約 40 秒が空白）
+        if m.sum() < MIN_OVERLAP * okb.sum() or m.sum() < MIN_OVERLAP_S * GRID_HZ:
             continue
-        a, c = yb[m], yd[m]
+        a, c = highpass(yb, m, highpass_s), highpass(yd, m, highpass_s)
         a = a - a.mean(); c = c - c.mean()
         den = np.sqrt((a * a).sum() * (c * c).sum())
         r[k] = (a * c).sum() / den if den > 0 else np.nan
@@ -221,7 +247,9 @@ def main() -> int:
     b = browser_series(a.web)
     print(f"ブラウザ側：右手 {len(b.t_ms)} フレーム（{(b.t_ms[-1] - b.t_ms[0]) / 1000:.1f} 秒）")
     d = d405_series(a.d405, b.t_ms[0] - 2000, b.t_ms[-1] + 2000, out / "d405_palm.npz", a.recompute)
-    print(f"D405 側：右手 {len(d.t_ms)} フレーム")
+    n = len(d.t_ms)
+    d = drop_short_runs(d)
+    print(f"D405 側：右手 {n} フレーム（短い切れ端を除いて {len(d.t_ms)}）")
 
     w0, w1 = meta["wave"]["startMs"], meta["wave"]["endMs"]
     res = {"d405": str(a.d405), "web": str(a.web), "sign": "補正後のブラウザの時刻 = timestampMs + lag_ms",
@@ -238,10 +266,15 @@ def main() -> int:
         "y_no_highpass": {k: v for k, v in asdict(raw).items() if k not in ("lags_ms", "r")},
     })
     print(f"\n手振りの区間（{(w1 - w0) / 1000:.1f} 秒）")
+    if wave_y.lag_ms is None:
+        print("  y：推定できず（両方のカメラに同じ手が映っている時間が足りない）")
+        print("⚠ meta.json には書かない。この収録の時刻は揃えられない")
+        return 1
     print(f"  y：ラグ {wave_y.lag_ms:+.1f} ms、相関 {wave_y.r_peak:.3f}（ほかの山 {wave_y.r_second}）、格子点 {wave_y.n_grid}")
     print(f"  x：ラグ {wave_x.lag_ms:+.1f} ms、相関 {wave_x.r_peak:.3f}" if wave_x.lag_ms is not None else "  x：推定できず")
     print("  前半 / 後半（y）：" + " / ".join(f"{h.lag_ms:+.1f} ms（r {h.r_peak:.3f}）" if h.lag_ms is not None else "—" for h in halves))
-    print(f"  移動平均を引かない（y）：{raw.lag_ms:+.1f} ms（r {raw.r_peak:.3f}）")
+    if raw.lag_ms is not None:
+        print(f"  移動平均を引かない（y）：{raw.lag_ms:+.1f} ms（r {raw.r_peak:.3f}）")
 
     # 工程の区間を窓に分ける（定常か）
     wins = []

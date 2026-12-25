@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from offset import LagResult, Series, estimate_lag, write_a6_to_meta  # noqa: E402
+from offset import MIN_R, LagResult, Series, drop_short_runs, estimate_lag, follow_hand, write_a6_to_meta  # noqa: E402
 
 failed = 0
 
@@ -77,6 +77,37 @@ d2 = Series(d.t_ms[m], d.y[m], d.x[m])
 e = estimate_lag(b, d2, t0 + 1500, t0 + 11500, "y")
 check("D405 側が 2.5 秒抜けても取り戻す（抜けた間は補間しない）", abs(e.lag_ms + 60) < 5, f"{e.lag_ms:+.1f}")
 
+print("\n手振りの前に長い空白があっても")
+b, d, t0 = make(-30.0, 5)
+e = estimate_lag(b, d, t0 - 40000, t0 + 11500, "y")
+check("手が映っていない 40 秒が区間に入っても取り戻す", e.lag_ms is not None and abs(e.lag_ms + 30) < 5, f"{e.lag_ms}")
+few = (b.t_ms > t0 + 2000) & (b.t_ms < t0 + 4000)
+e = estimate_lag(Series(b.t_ms[few], b.y[few], b.x[few]), d, t0 - 40000, t0 + 11500, "y")
+check("手が 2 秒しか映っていなければ推定しない", e.lag_ms is None)
+
+print("\nもう一方の手とラベルが入れ替わっても")
+b, d, t0 = make(-30.0, 6)
+n = len(b.t_ms)
+swap = np.zeros(n, bool); swap[150:155] = True; swap[230:236] = True
+t2 = np.repeat(b.t_ms, 2)
+palm = np.stack([np.stack([np.full(n, 0.45), b.y], 1), np.tile([0.97, 0.92], (n, 1))], 1).reshape(-1, 2)      # 振る右手と、止まった左手
+lab = np.where(np.stack([~swap, swap], 1).ravel(), "Right", "Left")
+sc = np.where(np.repeat(swap, 2), 0.7, 0.95)
+raw = lab == "Right"
+e0 = estimate_lag(Series(t2[raw], palm[raw, 1], palm[raw, 0]), d, t0 + 1500, t0 + 11500, "y")
+check("（生のラベルのままなら、合格基準に届かない）", e0.r_peak < MIN_R, f"{e0.lag_ms:+.1f} ms、相関 {e0.r_peak:.3f}")
+fb = follow_hand(t2, palm, lab, sc)
+e = estimate_lag(fb, d, t0 + 1500, t0 + 11500, "y")
+check("ラベルを補正して右手だけを追い、取り戻す", np.allclose(fb.x, 0.45) and len(fb.t_ms) == n and abs(e.lag_ms + 30) < 5 and e.r_peak >= MIN_R, f"{e.lag_ms:+.1f} ms、相関 {e.r_peak:.3f}")
+
+b, d, t0 = make(-30.0, 8)
+for name, s in (("ブラウザ", b), ("D405", d)):          # 5 標本だけ、離れたところの止まった手へ跳ぶ（ラベルでは分からない）
+    s.x = np.full(len(s.t_ms), 0.45); s.x[150:155] = 0.96; s.y = s.y.copy(); s.y[150:155] = 0.92
+    c = drop_short_runs(s)
+    check(f"{name}側の系列が別の手へ跳んだ切れ端だけを除く", len(c.t_ms) == len(s.t_ms) - 5 and np.allclose(c.x, 0.45))
+e = estimate_lag(drop_short_runs(b), drop_short_runs(d), t0 + 1500, t0 + 11500, "y")
+check("切れ端を除いて取り戻す", abs(e.lag_ms + 30) < 5 and e.r_peak >= MIN_R, f"{e.lag_ms:+.1f} ms、相関 {e.r_peak:.3f}")
+
 print("\n動きが無ければ")
 rng = np.random.default_rng(0)
 t = np.arange(0, 12, 1 / 30) * 1000 + 1.7e12
@@ -90,17 +121,17 @@ with tempfile.TemporaryDirectory() as td:
     w = Path(td)
     orig = {"clock": {"offsetMs": 757.6484999761583, "timeOrigin": 1798166695300.5}, "ラベル": "日本語", "a": [1, 2.5, None, True]}
     (w / "meta.json").write_text(json.dumps(orig, ensure_ascii=False), encoding="utf-8")
-    good = LagResult(-27.965, 0.983, None, 100, [], [])
+    good = LagResult(-27.965, 0.998, None, 100, [], [])
     ok = write_a6_to_meta(w, good, "data/raw/x/x_20261225_114112")
     m = json.loads((w / "meta.json").read_text(encoding="utf-8"))
     check("lagMs を書き足し、ほかの値は変えない", ok and m["a6"]["lagMs"] == -27.965 and {k: v for k, v in m.items() if k != "a6"} == orig)
     check("改行は LF のまま、一時ファイルを残さない", b"\r" not in (w / "meta.json").read_bytes() and [p.name for p in w.iterdir()] == ["meta.json"])
-    write_a6_to_meta(w, LagResult(-30.0, 0.95, None, 100, [], []), "y")
+    write_a6_to_meta(w, LagResult(-30.0, 0.995, None, 100, [], []), "y")
     m2 = json.loads((w / "meta.json").read_text(encoding="utf-8"))
     check("推定し直したら置き換える", m2["a6"]["lagMs"] == -30.0 and m2["a6"]["d405"] == "y")
     keep = (w / "meta.json").read_bytes()
     check("相関が低い・求まらない推定は書かない",
-          not write_a6_to_meta(w, LagResult(82.0, 0.62, None, 100, [], []), "z")
+          not write_a6_to_meta(w, LagResult(-59.3, 0.921, None, 100, [], []), "z")
           and not write_a6_to_meta(w, LagResult(None, None, None, 0, [], []), "z") and (w / "meta.json").read_bytes() == keep)
 
 print(f"\noffset：{'すべて通った' if not failed else f'{failed} 件が失敗'}")
