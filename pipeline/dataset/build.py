@@ -43,6 +43,7 @@ TRAIN_MAX_SPEED = 300.0         # mm/s
 EVAL_MAX_SPEED = 100.0
 OCCLUDER_MARGIN_PX = 40.0       # もう一方の手の輪郭（21 点の凸包）を、この幅だけ広げて「重なり」とみなす
 OCCLUDER_NEARER_MM = 40.0       # 重なった点の深度が、自分の手よりこれ以上手前なら、もう一方の手を読んでいる
+MAX_HAND_DEPTH_MM = 700.0      # 手の点の深度の中央値がこれより遠い「手」は使わない（顔を手と誤検出したもの。作業域は 300〜500 mm）
 MAX_DEPTH_FROM_HAND_MM = 200.0  # 手の点の深度の中央値からこれ以上離れた点は、同じ手ではありえない（手長は最大でも約 200 mm）
 
 COLUMNS = {
@@ -114,14 +115,19 @@ def in_other_hand(uv: list[np.ndarray], radius_px: list[float]) -> list[np.ndarr
     return out
 
 
+def too_far(z: np.ndarray, ok: np.ndarray) -> bool:
+    """手としては遠すぎる（顔などの誤検出）。顔も皮膚なので、点ごとの規則では外れない。"""
+    return bool(ok.any()) and float(np.median(z[ok])) > MAX_HAND_DEPTH_MM
+
+
 def invalidate_far(z: np.ndarray, ok: np.ndarray) -> np.ndarray:
-    """手の長さより離れた深度（背景や体）を読んでいる点を無効にする。新しい valid を返す。
+    """手の長さより離れた深度（背景や体）を読んでいる点を無効にする。手ごと遠すぎれば、21 点とも無効にする。新しい valid を返す。
 
     しきい値は体の作りで決め、MediaPipe の手の形（worldLandmarks）は使わない。形から外れた点を捨てると、MediaPipe が
     苦手な姿勢の正しい正解まで捨て、評価がベースラインに有利に偏る。
     """
-    if not ok.any():
-        return ok.copy()
+    if not ok.any() or too_far(z, ok):
+        return np.zeros_like(ok)
     return ok & (np.abs(z - np.median(z[ok])) <= MAX_DEPTH_FROM_HAND_MM)
 
 
@@ -157,7 +163,7 @@ def _init(prefix, extrinsics):
 
 
 def _read(job):
-    """1 フレーム分：(行番号の列, 手の列, blob) → 手ごとの (行番号, 深度, valid, 別の面を読んで無効にした数, L_mp, 形の深度)"""
+    """1 フレーム分：(行番号の列, 手の列, blob) → 手ごとの (行番号, 深度, valid, 別の面を読んで無効にした数（手ごと遠すぎれば -1）, L_mp, 形の深度)"""
     lines, hands, blob = job
     depth, _ = _S.depth_mm(blob)
     uv = [landmark_pixels(h) for h in hands]
@@ -171,7 +177,7 @@ def _read(job):
     out = []
     for i, h, zz, a, b in zip(lines, hands, z, ok, ok2):
         pose = mean_hand_pose(h)
-        out.append((i, np.where(b, zz, 0.0), b, int((a & ~b).sum()), hand_length_mp(h) or 0.0,
+        out.append((i, np.where(b, zz, 0.0), b, -1 if too_far(zz, a) else int((a & ~b).sum()), hand_length_mp(h) or 0.0,
                     pose["points"][:, 2] if pose else np.zeros(21)))
     return out
 
@@ -294,8 +300,9 @@ def main() -> int:
         "pairDtMs_rms": round(float(np.sqrt(np.mean(dt[paired] ** 2))), 2), "unpaired_pct": pct(~paired),
         "valid_pct_by_landmark": [pct(ok[:, k]) for k in range(21)],
         "visible_pct_by_landmark": {g: [pct(seen[np.array(gest) == g][:, k]) for k in range(21)] for g in ("OPEN", "FIST") if g in gest},
-        "points_on_other_surface": int(occ.sum()), "hands_with_points_on_other_surface_pct": pct(occ > 0),
+        "points_on_other_surface": int(occ[occ > 0].sum()), "hands_with_points_on_other_surface_pct": pct(occ > 0),
         "wristMm_quantiles_0_5_50_95_100": q(z[ok[:, 0], 0]),
+        "hands_too_far": int((occ < 0).sum()),
         "excluded_pct": {"wrist_invalid": pct(~ok[:, 0]), "wrist_hidden": pct(hidden), "label_suspect": pct(lab.suspect), "speed_unknown": pct(speed < 0),
                          "speed_over_train": pct(speed > TRAIN_MAX_SPEED), "speed_over_eval": pct(speed > EVAL_MAX_SPEED)},
         "train": int(cols["train"].sum()), "eval": int(cols["eval"].sum()),

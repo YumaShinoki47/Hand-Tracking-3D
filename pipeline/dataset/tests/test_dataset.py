@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "pipeline")]
-from dataset.build import in_other_hand, invalidate_far, invalidate_occluded, pair_frames, palm_speed, wrist_residual   # noqa: E402
+from dataset.build import in_other_hand, too_far, invalidate_far, invalidate_occluded, pair_frames, palm_speed, wrist_residual   # noqa: E402
 from dataset.check_extrinsics import judge, project_color_points, rodrigues                             # noqa: E402
 from dataset.depth_map import DepthProjector, distort_project, read_landmarks                           # noqa: E402
 from dataset.labels import correct_containers, correct_labels                                           # noqa: E402
@@ -177,6 +177,12 @@ box = np.array([[100 + 10 * (k % 5), 100 + 10 * (k // 5)] for k in range(21)], f
 far_ = box + [300, 0]; far_[3] = [120, 120]; far_[4] = [145, 120]; far_[5] = [160, 120]
 io = in_other_hand([box, far_], [9.0, 9.0])
 check("もう一方の手の輪郭（指の太さ込み）に入る点を、手前かどうかに関わらず外す", io[1].tolist() == [k in (3, 4) for k in range(21)] and not in_other_hand([box], [9.0])[0].any())
+
+face = np.linspace(855.0, 943.0, 21); hand = np.linspace(640.0, 735.0, 21); on = np.ones(21, bool)
+part = np.r_[np.full(8, 900.0), np.full(13, 420.0)]                              # 背景を読んだ点が混じった、本物の手
+check("顔ほど遠い「手」は 21 点とも無効、作業域の外でも本物の手の距離なら残す",
+      too_far(face, on) and not invalidate_far(face, on).any() and invalidate_far(hand, on).all())
+check("背景を読んだ点が混じっても、手ごと捨てず、その点だけを外す", invalidate_far(part, on).tolist() == [False] * 8 + [True] * 13)
 
 # ------------------------------------------------------------------ 手首が見えているか
 print("手首が見えているか")
