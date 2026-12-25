@@ -19,7 +19,7 @@
 
 import { GESTURE } from './gesture.js';
 import { inZone, zoneDistance } from './scene.js';
-import { Plunger, transfer, CAPACITY, EPS } from './pipette.js';
+import { Plunger, transfer, CAPACITY, EPS, SOURCE, TARGET } from './pipette.js';
 
 /** 容器 A の最初の液量。B は 0。総量 CAPACITY を保つ */
 export const INITIAL_LIQUID = { A: CAPACITY, B: 0 };
@@ -166,10 +166,12 @@ export class Workspace {
     const c = this.scene.containers.find(k => inZone(tip, k.tip, this.W, this.H));
     if (!c) return;
     p.tipOver = c.id;
-    // 押し子は持っている間（グー）だけ効く。蓋が載っている容器には届かない
-    if (g.type !== GESTURE.FIST || this.lids[c.id].placement === 'on') return;
+    // 押し子は持っている間（グー）だけ効く。蓋が載っている容器には届かない。
+    // そのフレームの判定（ヒステリシスを通す前）もグーであること：手を開きかけたフレームは、ヒステリシスで
+    // まだグーのままだが親指は下がっていて、離す瞬間に 1 % 出ていた（2026-12-25 の試験収録）
+    if (g.type !== GESTURE.FIST || g.raw !== GESTURE.FIST || this.lids[c.id].placement === 'on') return;
     const box = { liquid: this.liquid[c.id] };
-    p.flow = transfer(p, box, p.plunger, dt);
+    p.flow = transfer(p, box, p.plunger, dt, { canSuck: c.id === SOURCE, canDispense: c.id === TARGET });
     this.liquid[c.id] = box.liquid;
   }
 

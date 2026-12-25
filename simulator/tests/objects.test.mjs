@@ -18,11 +18,13 @@ const DT = 1 / 30;
 
 const G = {
   // 親指の値は 2026-12-24 の実測の典型（立てる 50〜65 mm、握る 27 mm 以下）
-  fist: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 20 },
-  up: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.THUMB_UP, thumbIndexMm: 60 },
-  mid: { type: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 38 },
-  open: { type: GESTURE.OPEN, fistSubType: null, thumbIndexMm: 70 },
-  none: { type: GESTURE.NONE, fistSubType: null, thumbIndexMm: 40 },
+  fist: { type: GESTURE.FIST, raw: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 20 },
+  up: { type: GESTURE.FIST, raw: GESTURE.FIST, fistSubType: FIST_SUBTYPE.THUMB_UP, thumbIndexMm: 60 },
+  mid: { type: GESTURE.FIST, raw: GESTURE.FIST, fistSubType: FIST_SUBTYPE.FULL, thumbIndexMm: 38 },
+  open: { type: GESTURE.OPEN, raw: GESTURE.OPEN, fistSubType: null, thumbIndexMm: 70 },
+  none: { type: GESTURE.NONE, raw: GESTURE.NONE, fistSubType: null, thumbIndexMm: 40 },
+  // 手を開きかけたフレーム：ヒステリシスではまだグー、そのフレームの判定はパー、親指は下がっている
+  opening: { type: GESTURE.FIST, raw: GESTURE.OPEN, fistSubType: null, thumbIndexMm: 20 },
 };
 /** 手のひらをどこに置けば、ピペットの先がその点に来るか（右手） */
 const palmForTip = (p, label = 'Right') => {
@@ -146,16 +148,47 @@ const stepOf = ws => { const d = deriveStep(ws.protocolInput()); return `${d.ste
   check('出す量は入っている分まで', transfer(p2, c2, 'down', 1.0) === 'dispense' && p2.liquid === 0 && c2.liquid === 5);
 }
 {
-  // 本物のピペットと同じく、吸った容器の上で親指を下げれば戻る
+  // 液は A → B の一方向にだけ動く（2026-12-25）
   const ws = new Workspace(sc);
   step(ws, { Left: [A.grab.center, G.fist] });
   step(ws, { Left: [sc.lidRests.A.grab.center, G.open] });
   step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] });
-  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 120);
-  step(ws, { Right: [palmForTip(A.tip.center), G.fist] }, 120);
-  check('吸った容器 A の上で親指を下げると A に戻る', near(ws.pipette.liquid, 0, 1e-9) && near(ws.liquid.A, CAPACITY, 1e-9));
   step(ws, { Right: [palmForTip(A.tip.center), G.mid] }, 30);
   check('しきい値の間の値では吸わない（押している状態を保つ）', ws.pipette.liquid === 0 && ws.pipette.plunger === 'down');
+  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 30);
+  const half = ws.pipette.liquid;
+  step(ws, { Right: [palmForTip(A.tip.center), G.fist] }, 60);
+  check('吸った容器 A の上で親指を下げても A に戻らない', half > 20 && near(ws.pipette.liquid, half, 1e-9) && ws.pipette.flow === null, `ピペット ${ws.pipette.liquid.toFixed(2)}`);
+  step(ws, { Right: [palmForTip(A.tip.center), G.up] }, 90);
+  step(ws, { Right: [palmForTip(A.tip.center), G.opening] });
+  check('手を開きかけたフレーム（そのフレームの判定がパー）では何も動かない', near(ws.pipette.liquid, CAPACITY, 1e-9) && ws.pipette.flow === null);
+  step(ws, { Left: [sc.lidRests.B.grab.center, G.none] });
+  ws.lids.B.placement = 'placed'; ws.lids.B.atRest = true;     // B を開けた状態にする
+  step(ws, { Right: [palmForTip(B.tip.center), G.up] }, 30);
+  check('B の上で親指を上げても B へは出ず、B からも吸わない（満タンのまま）', near(ws.pipette.liquid, CAPACITY, 1e-9) && ws.liquid.B === 0);
+  step(ws, { Right: [palmForTip(B.tip.center), G.fist] }, 45);
+  const inB = ws.liquid.B;
+  step(ws, { Right: [palmForTip(B.tip.center), G.up] }, 30);
+  check('出している途中で親指を上げても B から吸い戻さない', inB > 20 && near(ws.liquid.B, inB, 1e-9) && ws.pipette.flow === null);
+  step(ws, { Right: [palmForTip(B.tip.center), G.opening] });
+  check('B の上でも、手を開きかけたフレームでは出ない', near(ws.liquid.B, inB, 1e-9));
+  step(ws, { Right: [palmForTip(B.tip.center), G.fist] }, 120);
+  check('B へ出し切れる（液の総量を保つ）', near(ws.liquid.B, CAPACITY, 1e-9) && near(ws.liquid.A + ws.pipette.liquid, 0, 1e-9));
+}
+{
+  // ピペットの置き場所で持つと、先は容器 A の範囲の中（layout.json の配置による）。A が開いていて液が入っていても、
+  // 置き場所に戻す動作で A に液が出ない
+  const ws = new Workspace(sc);
+  step(ws, { Left: [A.grab.center, G.fist] });
+  step(ws, { Left: [sc.lidRests.A.grab.center, G.open] });
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] });
+  check('置き場所で持ったとき、先は A の上', ws.pipette.tipOver === 'A');
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.up] }, 120);
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.fist] }, 10);
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.opening] });
+  step(ws, { Right: [sc.pipette.rest.grab.center, G.open] });
+  check('液が入ったまま置き場所に戻しても A に出ない', ws.pipette.atRest && near(ws.pipette.liquid, CAPACITY, 1e-9) && ws.liquid.A === 0);
+  check('ピペットを置いて蓋 A を閉じる前の状態は想定外ではない', !deriveStep(ws.protocolInput()).unexpected && deriveStep(ws.protocolInput()).step === 3);
 }
 
 finish('objects');

@@ -168,7 +168,7 @@ async function main() {
 
     const rec = {
       subject, name, parentName: parent.name, writer, status: 'recording',
-      phase: 'wave', waveStartMedia: null, frame: 0, trial: 0, trials: [],
+      phase: 'wave', wavePrevMedia: null, waveRightOnlyS: 0, frame: 0, trial: 0, trials: [],
       wallStartEpochMs: Date.now(), wallEndEpochMs: null,
       firstTs: null, lastTs: null, waveStartMs: null, waveEndMs: null,
       handFrames: 0, rejected: 0, detectErrors: 0, unexpectedEntries: 0,
@@ -219,7 +219,7 @@ async function main() {
     rec.phase = 'finished';
     panel.setBusy(false);
     const dur = rec.lastTs !== null ? (rec.lastTs - rec.firstTs) / 1000 : 0;
-    const stalls = s.stalls.slice(rec.stallsFrom);
+    const stalls = recStalls(rec);
     const nWarn = rec.warnings.list().length;
     panel.showFinished([
       [result.ok ? '保存しました' : '保存に失敗したファイルがあります。parts/ を残しました', !result.ok],
@@ -230,6 +230,14 @@ async function main() {
       ...result.errors.map(e => [e, true]),
       ['次の収録は、ページを読み込み直してから', false],
     ]);
+  }
+
+  /**
+   * 収録中（手振り・工程）に起きた止まりだけ。終了の処理（最後のまとめの書き出し）でもページは 0.3〜1.1 秒止まるが、
+   * 記録の空白ではないので数えない（2026-12-25 の試験収録で 2 件入っていた）
+   */
+  function recStalls(rec) {
+    return s.stalls.slice(rec.stallsFrom).filter(x => x.phase.startsWith('record:'));
   }
 
   /** いまの試行を閉じる。reason：'completed_reset'（完了して R）・'reset'（途中で R）・'session_end' */
@@ -265,7 +273,8 @@ async function main() {
       wallStartEpochMs: rec.wallStartEpochMs, wallEndEpochMs: rec.wallEndEpochMs,
       // 以下の時刻（…Ms）はすべて撮影時刻（timestampMs と同じ時間軸、エポックミリ秒）
       firstTimestampMs: rec.firstTs, lastTimestampMs: rec.lastTs,
-      wave: { seconds: WAVE_S, startMs: rec.waveStartMs, endMs: rec.waveEndMs, hand: 'Right' },
+      // 手振りの区間は「右手だけが映っている時間」が WAVE_S 秒たまるまで（startMs〜endMs はそれより長い）
+      wave: { seconds: WAVE_S, rightOnlySeconds: rec.waveRightOnlyS, startMs: rec.waveStartMs, endMs: rec.waveEndMs, hand: 'Right' },
       trials: rec.trials,
       clock: { offsetMs: clock.offsetMs, samples: clock.samples.length, timeOrigin: performance.timeOrigin },
       camera: {
@@ -281,7 +290,7 @@ async function main() {
         videoFrames: rec.frame, handFrames: rec.handFrames, rejectedHands: rec.rejected, detectErrors: rec.detectErrors,
         unexpectedEntries: rec.unexpectedEntries,
       },
-      stalls: s.stalls.slice(rec.stallsFrom), hiddenCount: s.hiddenCount - rec.hiddenFrom,
+      stalls: recStalls(rec), hiddenCount: s.hiddenCount - rec.hiddenFrom,
       warnings: rec.warnings.list(),
       video: { ...rec.video, bytes: rec.writer.bytes(FILES.video) },
       writer: { flushes: rec.writer.flushes, errors: [...rec.writer.errors] },
@@ -343,7 +352,7 @@ async function main() {
   function recordState() {
     const rec = s.rec;
     const elapsed = rec.firstTs === null ? 0 : (rec.lastTs - rec.firstTs) / 1000;
-    const stalls = s.stalls.slice(rec.stallsFrom);
+    const stalls = recStalls(rec);
     const lines = [
       [rec.phase === 'finishing' ? '保存しています…' : `● 収録中 ${mmss(elapsed)}`, false],
       [rec.phase === 'wave' ? '手振り（A6）' : `試行 ${rec.trial}（完了 ${rec.trials.filter(t => t.completedMs !== null).length}）`, false],
@@ -431,17 +440,24 @@ async function main() {
     s.rejected += built.rejected.length;
     const frames = built.frames;
 
-    // 収録：手振りの区間の始まりと終わり
+    // 収録：手振りの区間。右手だけが映っている時間が WAVE_S 秒たまったら工程に移る。
+    // 経過時間で数えると、開始ボタンから手を構えるまで（約 2 秒）と左手が映った間の分だけ、A6 に使える手振りが
+    // 減っていた（2026-12-25 の試験収録で 10 秒のうち約 3 秒）
     if (recording && rec.phase === 'wave') {
-      if (rec.waveStartMedia === null) { rec.waveStartMedia = mediaTime; rec.waveStartMs = timestampMs; }
-      const left = WAVE_S - (mediaTime - rec.waveStartMedia);
-      if (left <= 0) {
+      if (rec.waveStartMs === null) rec.waveStartMs = timestampMs;
+      const rightOnly = frames.length === 1 && frames[0].handedness === 'Right';
+      if (rec.wavePrevMedia !== null && rightOnly) rec.waveRightOnlyS += Math.min(0.1, Math.max(0, mediaTime - rec.wavePrevMedia));
+      rec.wavePrevMedia = mediaTime;
+      if (rec.waveRightOnlyS >= WAVE_S) {
         rec.waveEndMs = timestampMs;
         rec.phase = 'task';
         message.hidden = true;
         startTrial(timestampMs);
       } else {
-        say(`右手だけを、シートの「手振り」の印の上で上下に振ってください（左手は下ろす）。残り ${Math.ceil(left)} 秒`);
+        const why = frames.length === 0 ? '手が映っていません'
+          : rightOnly ? '' : frames.some(hf => hf.handedness === 'Left') ? '左手が映っています。左手は下ろしてください' : '手が 2 本映っています';
+        say(`右手だけを、シートの「手振り」の印の上で上下に振ってください（左手は下ろす）。`
+          + `右手だけが映っている時間 ${Math.floor(rec.waveRightOnlyS)} / ${WAVE_S} 秒${why ? `　― ${why}` : ''}`);
       }
     }
     const waving = recording && rec.phase === 'wave';
